@@ -1,0 +1,24 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rent-atoo · Renta con opción a compra de autos eléctricos</title><link rel="stylesheet" href="style.css"></head><body>
+<header><b>⚡ Rent-atoo</b><nav><a href="#catalogo">Catálogo</a><a href="#simular">Simulador</a><a href="#solicitar">Solicitar</a><a href="admin.html">Admin</a></nav></header>
+<div class="hero"><h1>Maneja hoy, sé dueño mañana.</h1><p>Rent-to-own de vehículos eléctricos Dongfeng: Nammi 430 Plus, Aeolus Sky EV01 y Aeolus L7. Cada pago semanal te acerca a la propiedad.</p></div>
+<div class="grid" id="catalogo"></div>
+<section id="simular"><h2>Simulador</h2><div class="two">
+<div class="card"><label>Vehículo</label><select id="veh"></select>
+<label>Enganche: <b id="downL"></b></label><input type="range" id="down">
+<label>Plazo (semanas): <b id="weeksL"></b></label><input type="range" id="weeks" min="52" max="208" step="52" value="104">
+<div class="msg err" id="qerr"></div></div>
+<div class="card"><div>Pago semanal</div><div class="big" id="wk">—</div>
+<div class="row"><span>Capital financiado</span><b id="pr"></b></div>
+<div class="row"><span>Intereses</span><b id="in"></b></div>
+<div class="row"><span>Total a pagar (incl. enganche)</span><b id="tot"></b></div>
+<div class="row"><span>Propiedad inicial</span><b id="own"></b></div>
+<h4>Progreso de propiedad</h4><div id="sch"></div></div></div></section>
+<section id="solicitar"><h2>Solicitar</h2><form class="card" id="form" style="max-width:560px">
+<label>Nombre completo</label><input name="name" required><label>Email</label><input name="email" type="email" required>
+<label>Teléfono</label><input name="phone" required><label>Documento de identidad</label><input name="idNumber">
+<label>Ingreso mensual</label><input name="monthlyIncome" type="number" min="0"><label>Ocupación</label><input name="employment">
+<label>Notas</label><textarea name="notes" rows="2"></textarea><p style="color:var(--mut)">Se usará el vehículo, enganche y plazo del simulador.</p>
+<button>Enviar solicitud</button><div class="msg" id="fmsg"></div></form></section>
+<footer>Precios y especificaciones referenciales; sujetos a aprobación de crédito y disponibilidad. Autonomía CLTC.</footer>
+<script src="app.js"></script></body></html>
