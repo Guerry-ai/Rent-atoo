@@ -1,5 +1,5 @@
 import { Http, type HttpOptions } from './http.ts';
-import type { CollectionAction, CollectionParty, ManagerDriver, Me, Portfolio, ReconSummary } from './types.ts';
+import type { RiskOverview, SecurityAlert, CollectionAction, CollectionParty, ManagerDriver, Me, Portfolio, ReconSummary } from './types.ts';
 
 /** Cliente de la app gerencial (personal con rol gerente, analista o admin). */
 export function createManagerApi(o: Omit<HttpOptions, 'auth'> & { token: () => Promise<string | null> | string | null }) {
@@ -14,6 +14,10 @@ export function createManagerApi(o: Omit<HttpOptions, 'auth'> & { token: () => P
     logAction: (a: { contractId: number; party: CollectionParty; type: string; note?: string; dueDate?: string }) => h.post<{ id: number }>('/api/admin/management/actions', a),
     closeAction: (id: number, status: 'hecha' | 'cancelada', note?: string) => h.patch<{ ok: boolean }>(`/api/admin/management/actions/${id}`, { status, note }),
     /** Resumen de conciliación y auditoría (solo gerente/contador/admin). */
+    risk: () => h.get<RiskOverview>('/api/admin/management/risk'),
+    scoreRisk: () => h.post<{ scored: number; alto: number; medio: number }>('/api/admin/management/risk/score'),
+    alerts: () => h.get<SecurityAlert[]>('/api/admin/security/alerts'),
+    resolveAlert: (id: number, resolution: string) => h.patch<{ ok: boolean }>(`/api/admin/security/alerts/${id}`, { status: 'atendida', resolution }),
     reconciliation: () => h.get<ReconSummary>('/api/admin/reconciliation/summary'),
   };
 }

@@ -36,3 +36,7 @@ Builds para tiendas: `eas build -p android|ios` (requiere cuenta Expo/EAS, Apple
 - Seguridad móvil adicional: biometría para abrir la app, detección de root/jailbreak, pinning de certificado, cierre automático por inactividad.
 - Subida de video en conexiones lentas: reintentos y cola offline (hoy una subida fallida se repite manualmente).
 - Accesibilidad, textos legales de tienda y política de privacidad.
+
+## Novedades (crecimiento)
+- Conductor: pestaña **Mi plan** (estado del pago automático y cancelación, avisos por WhatsApp/push, ingresos y Club ATOO). La **inscripción del pago automático** requiere la tokenización de tarjeta de Wompi en la app (SDK/WebView): hoy se hace desde el portal web. El registro del token push usa `api.registerPushToken` (falta integrar `expo-notifications` y las credenciales FCM/APNs).
+- Gerencia: pestaña **Riesgo** (probabilidad de mora con factores y acción preventiva, alertas antirrobo abiertas).

@@ -47,4 +47,5 @@ export class Http {
   post<T>(p: string, b?: unknown, noSessionExpiry = false) { return this.request<T>('POST', p, b ?? {}, noSessionExpiry); }
   put<T>(p: string, b?: unknown) { return this.request<T>('PUT', p, b ?? {}); }
   patch<T>(p: string, b?: unknown) { return this.request<T>('PATCH', p, b ?? {}); }
+  delete<T>(p: string) { return this.request<T>('DELETE', p); }
 }

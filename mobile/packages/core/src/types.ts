@@ -71,3 +71,12 @@ export interface DrivingScore { score: number | null; level: 'bueno' | 'regular'
 export interface PredictedService { planId: number; name: string; dueDate: string; dueBy: 'fecha' | 'kilometraje'; dueKm: number | null; odometer: number; daysLeft: number; kmPerDay: number; confidence: string }
 export interface PartOnTheWay { id: number; part: string; qty: number; status: string; deliveryMode: 'domicilio' | 'taller_aliado' | 'centro'; address: string | null; neededBy: string | null; eta: string | null }
 export type DrivingInsights = { authorized: false } | { authorized: true; driving: DrivingScore; kmPerDay: number; confidence: string; nextServices: PredictedService[]; partsOnTheWay: PartOnTheWay[] };
+
+export interface AutopayInfo { available: boolean; enrollment: { contractId: number; status: 'activo' | 'suspendido' | 'cancelado'; card: string | null; maxAmount: number; acceptedAt: string; fails: number; lastError: string | null } | null; terms: { version: string; text: string; minMax: number } }
+export interface ContactPrefs { whatsapp: boolean; push: boolean; tokens: number; whatsappAvailable?: boolean }
+export interface IncomeSummary { weeks: { week_start: string; amount: number }[]; avgLast4: number | null; avgPrevious: number | null; dropDetected: boolean; dropPct: number | null; affordability: number | null; platformFeedAuthorized: boolean }
+export interface ServiceLead { id: number; kind: 'soat' | 'seguro' | 'microcredito'; status: string; createdAt: string }
+export interface Points { balance: number; rewards: { id: string; name: string; points: number }[]; history: { points: number; reason: string; createdAt: string }[] }
+export interface RiskRow { contractId: number; holder: string; plate: string; prob: number; band: 'bajo' | 'medio' | 'alto'; factors: { key: string; label: string; action: string }[]; scoredOn: string }
+export interface RiskOverview { model: { calibrated: boolean; metrics: { auc?: number; samples?: number; reason?: string } }; summary: { alto: number; medio: number; bajo: number }; rows: RiskRow[]; note: string }
+export interface SecurityAlert { id: number; plate: string; contractId: number | null; kind: string; severity: string; detail: unknown; status: string; createdAt: string }

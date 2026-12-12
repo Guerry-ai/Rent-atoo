@@ -121,3 +121,16 @@ test('conductor: conducción y repuestos requieren la autorización firmada', as
   const a = await d.driving(); assert.equal(a.authorized, true);
   if (a.authorized) { assert.equal(a.driving.score, null); assert.ok(a.nextServices.length > 0); assert.deepEqual(a.partsOnTheWay, []); }
 });
+
+test('conductor: pago automático, avisos, ingresos, servicios y puntos', async () => {
+  const d = createDriverApi({ baseUrl, code: () => code });
+  const ap = await d.autopay(); assert.equal(ap.enrollment, null); assert.ok(ap.terms.minMax >= 50000);
+  await assert.rejects(d.enrollAutopay({ cardToken: 't', acceptanceToken: 'a', maxAmount: 2000000, accept: false }), (e: ApiError) => e.status === 400);
+  const en = await d.enrollAutopay({ cardToken: 't', acceptanceToken: 'a', maxAmount: 2000000, accept: true }); assert.equal(en.status, 'activo'); // pasarela simulada
+  assert.equal((await d.cancelAutopay())?.status, 'cancelado');
+  const pf = await d.setNotificationPrefs({ push: true }); assert.equal(pf.push, true); assert.equal((await d.notificationPrefs()).whatsapp, false);
+  await assert.rejects(d.addIncome([{ weekStart: '2999-01-01', amount: 1 }]), (e: ApiError) => e.status === 400);
+  const r = await d.requestService({ kind: 'microcredito', shareData: true, amount: 2000000 }); assert.match(r.disclaimer ?? '', /no otorga créditos/);
+  assert.equal((await d.services()).leads.length, 1); assert.equal((await d.points()).balance >= 0, true);
+  await assert.rejects(d.redeemPoints('lavado'), (e: ApiError) => e.status === 409);
+});

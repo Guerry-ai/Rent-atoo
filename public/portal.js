@@ -11,6 +11,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('#app > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
   if (b.dataset.t === 'pagos') pagos();
   if (b.dataset.t === 'cond') cond();
+  if (b.dataset.t === 'plan') plan();
 });
 
 async function cuenta() {
@@ -145,4 +146,34 @@ async function cond() {
   <h4>Próximos servicios previstos</h4>${d.nextServices.slice(0, 4).map((s) => `<div class="row"><span>${esc(s.name)}</span><b>${s.dueDate} · por ${esc(s.dueBy)}</b></div>`).join('')}
   <h4>Repuestos en camino</h4>${d.partsOnTheWay.map((o) => `<div class="row"><span>${esc(o.part)} ×${o.qty} · ${esc(o.status)}${o.eta ? ' · llega ' + esc(o.eta) : ''}<br><span class="small">${o.deliveryMode === 'domicilio' ? 'A tu domicilio: ' + esc(o.address) : 'Taller aliado: ' + esc(o.address)}</span></span>${o.deliveryMode === 'domicilio' ? `<button class="ghost" data-rcv="${o.id}">Ya lo recibí</button>` : ''}</div>`).join('') || '<p class="small">Ninguno.</p>'}</div>`;
   T.querySelectorAll('[data-rcv]').forEach((b) => b.onclick = async () => { await P(`/parts-orders/${b.dataset.rcv}/received`, { method: 'POST' }); cond(); });
+}
+
+async function plan() {
+  const T = $('#t-plan'), [ap, pf, inc, sv, pt] = await Promise.all([P('/autopay'), P('/notifications/prefs'), P('/income'), P('/services'), P('/points')]), e = ap.enrollment, KIND = { soat: 'SOAT', seguro: 'Seguro todo riesgo', microcredito: 'Microcrédito' };
+  T.innerHTML = `<div class="card"><h3>Pago automático</h3>${e && e.status === 'activo' ? `<p>Activo con tarjeta <b>${esc(e.card || '')}</b>. Cobramos solo lo vencido, hasta ${money(e.maxAmount)} por cobro.</p><button class="ghost" id="apc">Cancelar pago automático</button>`
+    : e && e.status === 'suspendido' ? `<p class="small">Suspendido por cobros fallidos (${esc(e.lastError || '')}). Vuelve a inscribirte con otro medio de pago.</p>` : ''}
+  ${!e || e.status !== 'activo' ? (ap.available ? `<p class="small">${esc(ap.terms.text.replace('{tope}', '…'))}</p><label>Tope por cobro (COP)<input id="apmax" type="number" min="${ap.terms.minMax}" value="${Math.max(ap.terms.minMax, 1500000)}"></label>
+    <label>Token de tarjeta (Wompi)<input id="aptok" placeholder="tok_…"></label><label>Token de aceptación (Wompi)<input id="apacc" placeholder="acceptance_token"></label>
+    <label><input type="checkbox" id="apok"> Acepto la autorización de débito automático</label><button id="apgo">Activar pago automático</button>` : '<p class="small">Aún no disponible: la pasarela de pagos no está configurada.</p>') : ''}<p class="small" id="apm"></p></div>
+  <div class="card"><h3>Avisos</h3><label><input type="checkbox" id="pw" ${pf.whatsapp ? 'checked' : ''} ${pf.whatsappAvailable ? '' : 'disabled'}> Recibir avisos por WhatsApp (cuotas, citas, repuestos, pagos)</label>
+    <label><input type="checkbox" id="pp" ${pf.push ? 'checked' : ''}> Notificaciones en la app</label><p class="small">${pf.whatsappAvailable ? 'Puedes retirar tu autorización en cualquier momento.' : 'WhatsApp aún no está habilitado por la empresa.'}</p></div>
+  <div class="card"><h3>Mis ingresos</h3><p class="small">Declara tus ingresos semanales para ayudarnos a ajustar tu plan si baja tu actividad. ${inc.dropDetected ? `<b>Detectamos una caída del ${(inc.dropPct * 100).toFixed(0)} %: escríbenos y buscamos una alternativa.</b>` : ''}</p>
+    <div class="row"><span>Promedio últimas 4 semanas</span><b>${inc.avgLast4 ? money(inc.avgLast4) : '—'}</b></div><div class="row"><span>Canon / ingresos</span><b>${inc.affordability ?? '—'}</b></div>
+    <label>Semana (cualquier día)<input id="iw" type="date"></label><label>Ingreso de esa semana (COP)<input id="ia" type="number" min="0"></label><button id="ig">Guardar</button>
+    <label><input type="checkbox" id="ic" ${inc.platformFeedAuthorized ? 'checked disabled' : ''}> Autorizo que las plataformas aliadas reporten mis ingresos semanales a Rent-atoo</label><p class="small" id="im"></p></div>
+  <div class="card"><h3>Servicios</h3>${sv.leads.map((l) => `<div class="row"><span>${esc(KIND[l.kind] || l.kind)}</span><b>${esc(l.status)}</b></div>`).join('')}
+    <select id="sk"><option value="soat">SOAT</option><option value="seguro">Seguro todo riesgo</option><option value="microcredito">Microcrédito (solicitud de contacto)</option></select><input id="sa" type="number" placeholder="Monto (solo microcrédito)">
+    <label><input type="checkbox" id="ss"> Autorizo compartir mis datos de contacto con la entidad aliada</label><button id="sg">Solicitar contacto</button><p class="small" id="sm">Rent-atoo no otorga créditos: la entidad aliada evalúa y decide.</p></div>
+  <div class="card"><h3>Club ATOO · ${pt.balance} puntos</h3><p class="small">Ganas puntos por pagos al día y mantenimientos realizados. (No dependen de tu forma de conducir.)</p>
+    ${pt.rewards.map((r) => `<div class="row"><span>${esc(r.name)} · ${r.points} pts</span>${pt.balance >= r.points ? `<button class="ghost" data-rw="${r.id}">Canjear</button>` : ''}</div>`).join('')}
+    ${pt.history.slice(0, 8).map((h) => `<div class="row small"><span>${esc(h.reason)}</span><b>${h.points > 0 ? '+' : ''}${h.points}</b></div>`).join('')}</div>`;
+  const msg = (id, t) => { $(id).textContent = t; };
+  if ($('#apgo')) $('#apgo').onclick = async () => { try { await P('/autopay', { method: 'POST', body: { cardToken: $('#aptok').value.trim(), acceptanceToken: $('#apacc').value.trim(), maxAmount: Number($('#apmax').value), accept: $('#apok').checked } }); plan(); } catch (x) { msg('#apm', x.message); } };
+  if ($('#apc')) $('#apc').onclick = async () => { await P('/autopay', { method: 'DELETE' }); plan(); };
+  $('#pw').onchange = async () => { await P('/notifications/prefs', { method: 'PUT', body: { whatsapp: $('#pw').checked } }); };
+  $('#pp').onchange = async () => { await P('/notifications/prefs', { method: 'PUT', body: { push: $('#pp').checked } }); };
+  $('#ig').onclick = async () => { try { await P('/income', { method: 'POST', body: { entries: [{ weekStart: $('#iw').value, amount: Number($('#ia').value) }] } }); plan(); } catch (x) { msg('#im', x.message); } };
+  $('#ic').onchange = async () => { if ($('#ic').checked) { await P('/income/consent', { method: 'POST', body: { accept: true } }); plan(); } };
+  $('#sg').onclick = async () => { try { const b = { kind: $('#sk').value, shareData: $('#ss').checked }; if (b.kind === 'microcredito') b.amount = Number($('#sa').value); const r = await P('/services/leads', { method: 'POST', body: b }); msg('#sm', r.disclaimer || 'Solicitud enviada: te contactaremos.'); plan(); } catch (x) { msg('#sm', x.message); } };
+  T.querySelectorAll('[data-rw]').forEach((b) => b.onclick = async () => { try { await P('/points/redeem', { method: 'POST', body: { rewardId: b.dataset.rw } }); plan(); } catch (x) { alert(x.message); } });
 }

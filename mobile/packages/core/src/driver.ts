@@ -1,5 +1,5 @@
 import { Http, type HttpOptions } from './http.ts';
-import type { DrivingInsights, PaymentHistory, PaymentRefresh, Act, Appointment, ContractInfo, DriverPart, KbAnswer, Maintenance, PayResult, Statement } from './types.ts';
+import type { AutopayInfo, ContactPrefs, IncomeSummary, Points, ServiceLead, DrivingInsights, PaymentHistory, PaymentRefresh, Act, Appointment, ContractInfo, DriverPart, KbAnswer, Maintenance, PayResult, Statement } from './types.ts';
 
 /** Cliente de la app del conductor. La credencial es el código de acceso del portal: `<contratoId>.<token>`. */
 export function createDriverApi(o: Omit<HttpOptions, 'auth'> & { code: () => Promise<string | null> | string | null }) {
@@ -15,6 +15,19 @@ export function createDriverApi(o: Omit<HttpOptions, 'auth'> & { code: () => Pro
     /** Indicador de conducción, próximos servicios previstos y repuestos en camino (requiere la autorización firmada). */
     driving: () => h.get<DrivingInsights>('/api/portal/driving'),
     confirmPartReceived: (orderId: number) => h.post<{ ok: boolean }>(`/api/portal/parts-orders/${orderId}/received`),
+    /** Pago automático: estado y texto de la autorización; la inscripción recibe los tokens de tarjeta de Wompi. */
+    autopay: () => h.get<AutopayInfo>('/api/portal/autopay'),
+    enrollAutopay: (a: { cardToken: string; acceptanceToken: string; maxAmount: number; accept: boolean }) => h.post<NonNullable<AutopayInfo['enrollment']>>('/api/portal/autopay', a),
+    cancelAutopay: () => h.delete<{ status: string }>('/api/portal/autopay'),
+    notificationPrefs: () => h.get<ContactPrefs>('/api/portal/notifications/prefs'),
+    setNotificationPrefs: (p: { whatsapp?: boolean; push?: boolean }) => h.put<ContactPrefs>('/api/portal/notifications/prefs', p),
+    registerPushToken: (token: string, platform?: string) => h.post<{ ok: boolean }>('/api/portal/push-token', { token, platform }),
+    income: () => h.get<IncomeSummary>('/api/portal/income'),
+    addIncome: (entries: { weekStart: string; amount: number }[]) => h.post<IncomeSummary & { saved: number }>('/api/portal/income', { entries }),
+    services: () => h.get<{ kinds: Record<string, string>; leads: ServiceLead[] }>('/api/portal/services'),
+    requestService: (a: { kind: 'soat' | 'seguro' | 'microcredito'; shareData: boolean; amount?: number; purpose?: string; renewalDate?: string }) => h.post<{ id: number; disclaimer: string | null }>('/api/portal/services/leads', a),
+    points: () => h.get<Points>('/api/portal/points'),
+    redeemPoints: (rewardId: string) => h.post<{ balance: number }>('/api/portal/points/redeem', { rewardId }),
     contract: () => h.get<ContractInfo>('/api/portal/contract'),
     startContractSigning: () => h.post<{ signingUrl: string; envelopeId: string }>('/api/portal/contract/signature'),
     finishContractSigning: () => h.post<{ status: string }>('/api/portal/contract/finalize'),
