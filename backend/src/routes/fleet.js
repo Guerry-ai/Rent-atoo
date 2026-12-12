@@ -3,6 +3,7 @@ import { bad, wrap } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { SLOTS } from '../slots.js';
 import { actView } from '../acts.js';
+import { scopeCenter, moveStock, warrantyFor } from './parts.js';
 
 export function inspectionView(db, id, fileUrl) {
   const i = db.prepare('SELECT i.*, u.plate, u.vin FROM inspections i JOIN units u ON u.id=i.unit_id WHERE i.id=?').get(id);
@@ -79,21 +80,22 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     res.status(201).json({ id: Number(id) });
   }));
 
-  r.get('/appointments', allow('servicio', 'analista'), wrap((req, res) => res.json(db.prepare(
-    `SELECT p.*, sc.name center, a.full_name, u.plate, h.id act_id FROM appointments p
+  r.get('/appointments', allow('servicio', 'analista'), wrap((req, res) => { const sc = scopeCenter(req); res.json(db.prepare(
+    `SELECT p.*, sc.name center, a.full_name, u.plate, u.vehicle_id, h.id act_id FROM appointments p
      JOIN service_centers sc ON sc.id=p.center_id JOIN contracts c ON c.id=p.contract_id JOIN applications a ON a.id=c.application_id
-     JOIN units u ON u.id=c.unit_id LEFT JOIN handover_acts h ON h.appointment_id=p.id ORDER BY p.scheduled_at DESC`).all())));
+     JOIN units u ON u.id=c.unit_id LEFT JOIN handover_acts h ON h.appointment_id=p.id ${sc ? 'WHERE p.center_id=?' : ''} ORDER BY p.scheduled_at DESC`).all(...(sc ? [sc] : []))); }));
 
   r.patch('/appointments/:id', SV, wrap((req, res) => {
     if (!['programada', 'en_taller', 'cancelada'].includes(req.body?.status)) throw bad('Estado inválido');
-    const x = db.prepare("UPDATE appointments SET status=? WHERE id=? AND status<>'completada'").run(req.body.status, Number(req.params.id));
+    const sc = scopeCenter(req);
+    const x = db.prepare(`UPDATE appointments SET status=? WHERE id=? AND status<>'completada' ${sc ? 'AND center_id=' + Number(sc) : ''}`).run(req.body.status, Number(req.params.id));
     if (!x.changes) throw bad('No encontrada o ya completada', 404);
     res.json({ ok: true });
   }));
 
   r.post('/appointments/:id/act', SV, wrap((req, res) => {
-    const p = db.prepare('SELECT p.*, c.unit_id FROM appointments p JOIN contracts c ON c.id=p.contract_id WHERE p.id=?').get(Number(req.params.id));
-    if (!p) throw bad('Cita no encontrada', 404);
+    const p = db.prepare('SELECT p.*, c.unit_id, c.start_date, u.vehicle_id, u.odometer FROM appointments p JOIN contracts c ON c.id=p.contract_id JOIN units u ON u.id=c.unit_id WHERE p.id=?').get(Number(req.params.id));
+    if (!p || (scopeCenter(req) && scopeCenter(req) !== p.center_id)) throw bad('Cita no encontrada', 404);
     if (p.status === 'cancelada') throw bad('Cita cancelada', 409);
     const b = req.body || {};
     const services = (Array.isArray(b.services) ? b.services : []).map((s) => ({
@@ -103,15 +105,29 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     const pct = (v) => (v == null || v === '' ? null : Number(v) >= 0 && Number(v) <= 100 ? Math.round(Number(v)) : (() => { throw bad('Batería debe ser 0–100'); })());
     const out = km(b.odometerOut), inn = km(b.odometerIn);
     if (inn != null && out != null && out < inn) throw bad('Odómetro de salida menor al de entrada');
+    // Repuestos consumidos: compatibles con el modelo, con stock en el centro y, si es garantía, dentro de la garantía del contrato.
+    const used = []; const need = new Map();
+    for (const x of Array.isArray(b.parts) ? b.parts : []) {
+      const part = db.prepare('SELECT * FROM parts WHERE id=? AND active=1').get(Number(x.partId)), qty = Number(x.qty);
+      if (!part || !Number.isInteger(qty) || qty < 1 || qty > 100) throw bad('Repuesto o cantidad inválidos');
+      if (!db.prepare('SELECT 1 FROM part_vehicles WHERE part_id=? AND vehicle_id=?').get(part.id, p.vehicle_id)) throw bad(`${part.name} no es compatible con este vehículo`);
+      const coverage = ['garantia', 'mantenimiento', 'cliente'].includes(x.coverage) ? x.coverage : (() => { throw bad('Cobertura: garantia, mantenimiento o cliente'); })();
+      if (coverage === 'garantia') { const w = warrantyFor(part, p, Math.max(p.odometer, out ?? 0)); if (!w?.inWarranty) throw bad(`${part.name} está fuera de garantía para este contrato (cobrar como "cliente")`, 409); }
+      used.push({ partId: part.id, sku: part.sku, name: part.name, qty, coverage, unitCost: part.unit_cost, lineCost: coverage === 'cliente' ? part.unit_cost * qty : 0 });
+      need.set(part.id, (need.get(part.id) || 0) + qty);
+    }
+    db.exec('BEGIN');
     try {
-      const id = db.prepare(`INSERT INTO handover_acts (appointment_id,odometer_in,odometer_out,battery_in,battery_out,services,observations,delivered_by,received_by)
-        VALUES (?,?,?,?,?,?,?,?,?)`).run(p.id, inn, out, pct(b.batteryIn), pct(b.batteryOut), JSON.stringify(services),
-        String(b.observations ?? '').slice(0, 2000) || null, String(b.deliveredBy || who(req)).slice(0, 80), String(b.receivedBy ?? '').slice(0, 80) || null).lastInsertRowid;
+      const id = Number(db.prepare(`INSERT INTO handover_acts (appointment_id,odometer_in,odometer_out,battery_in,battery_out,services,observations,delivered_by,received_by,parts)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(p.id, inn, out, pct(b.batteryIn), pct(b.batteryOut), JSON.stringify(services),
+        String(b.observations ?? '').slice(0, 2000) || null, String(b.deliveredBy || who(req)).slice(0, 80), String(b.receivedBy ?? '').slice(0, 80) || null, JSON.stringify(used)).lastInsertRowid);
+      for (const u of used) moveStock(db, u.partId, p.center_id, -u.qty, u.coverage === 'garantia' ? 'consumo_garantia' : u.coverage === 'cliente' ? 'consumo_cliente' : 'consumo_mantenimiento', req.user.email, { ref: `acta:${id}` });
       db.prepare("UPDATE appointments SET status='completada' WHERE id=?").run(p.id);
       if (out != null) db.prepare('UPDATE units SET odometer=MAX(odometer,?) WHERE id=?').run(out, p.unit_id);
-      audit(req, 'crear_acta', 'act', id, `cita ${p.id}`);
-      res.status(201).json({ id: Number(id) });
-    } catch (e) { if (/UNIQUE/.test(e.message)) throw bad('La cita ya tiene acta', 409); throw e; }
+      db.exec('COMMIT');
+      audit(req, 'crear_acta', 'act', id, `cita ${p.id}${used.length ? `, ${used.length} repuestos` : ''}`);
+      res.status(201).json({ id });
+    } catch (e) { db.exec('ROLLBACK'); if (/UNIQUE constraint failed: handover_acts/.test(e.message)) throw bad('La cita ya tiene acta', 409); throw e; }
   }));
 
   r.get('/acts/:id', wrap((req, res) => {

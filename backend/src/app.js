@@ -13,6 +13,7 @@ import { portalRoutes, webhookRoute } from './routes/portal.js';
 import { makeProvider } from './providers.js';
 import { runRetention } from './retention.js';
 import { makeDocusign } from './docusign.js';
+import { partsRoutes } from './routes/parts.js';
 import { docusignWebhook } from './signing.js';
 import { buildContractPdf } from './contract-pdf.js';
 
@@ -110,6 +111,7 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', authMiddleware(db));
   app.use('/api/admin', adminRoutes(ctx));
   app.use('/api/admin', fleetRoutes(ctx));
+  app.use('/api/admin', partsRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

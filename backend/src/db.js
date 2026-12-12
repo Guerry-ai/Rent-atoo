@@ -88,6 +88,21 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
     CREATE TABLE IF NOT EXISTS maintenance_plan (
       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, description TEXT, interval_months INTEGER NOT NULL, interval_km INTEGER);
 
+    CREATE TABLE IF NOT EXISTS parts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+      category TEXT NOT NULL CHECK (category IN ('mantenimiento','garantia')), system TEXT NOT NULL, description TEXT,
+      unit_cost INTEGER NOT NULL DEFAULT 0, warranty_months INTEGER, warranty_km INTEGER, active INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS part_vehicles (
+      part_id INTEGER NOT NULL REFERENCES parts(id), vehicle_id INTEGER NOT NULL REFERENCES vehicles(id), PRIMARY KEY (part_id, vehicle_id));
+    CREATE TABLE IF NOT EXISTS part_stock (
+      part_id INTEGER NOT NULL REFERENCES parts(id), center_id INTEGER NOT NULL REFERENCES service_centers(id),
+      qty INTEGER NOT NULL DEFAULT 0 CHECK (qty >= 0), min_qty INTEGER NOT NULL DEFAULT 0, bin TEXT, PRIMARY KEY (part_id, center_id));
+    CREATE TABLE IF NOT EXISTS part_movements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL REFERENCES parts(id), center_id INTEGER NOT NULL REFERENCES service_centers(id),
+      delta INTEGER NOT NULL, reason TEXT NOT NULL, ref TEXT, note TEXT, user_email TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE IF NOT EXISTS plan_parts (
+      plan_id INTEGER NOT NULL REFERENCES maintenance_plan(id), part_id INTEGER NOT NULL REFERENCES parts(id), qty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (plan_id, part_id));
+
     CREATE TABLE IF NOT EXISTS appointments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id),
       center_id INTEGER NOT NULL REFERENCES service_centers(id), scheduled_at TEXT NOT NULL, type TEXT NOT NULL,
@@ -118,6 +133,8 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_months', 'INTEGER');
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
   addCol('consents', 'envelope_id', 'TEXT');
+  addCol('users', 'center_id', 'INTEGER');
+  addCol('handover_acts', 'parts', "TEXT NOT NULL DEFAULT '[]'");
   addCol('signatures', 'kind', "TEXT NOT NULL DEFAULT 'autorizaciones'");
   addCol('signatures', 'contract_id', 'INTEGER');
   addCol('contracts', 'signed_at', 'TEXT');
@@ -149,14 +166,56 @@ const PLAN = [
   ['Revisión de cámaras, sensores y software (actualizaciones)', 'Verificar cámaras 360°/reversa', 12, null],
 ];
 
+// Catálogo base REFERENCIAL: los SKU son códigos internos (no números de parte OEM), y costos/garantías son supuestos
+// a reemplazar con la lista oficial del fabricante/distribuidor. [sku, nombre, categoría, sistema, descripción, costo COP, garantía meses, garantía km]
+const PARTS = [
+  ['RA-FIL-CAB-01', 'Filtro de cabina', 'mantenimiento', 'Climatización', 'Filtro de aire de habitáculo', 65000, null, null],
+  ['RA-PAST-DEL-01', 'Pastillas de freno delanteras (juego)', 'mantenimiento', 'Frenos', null, 210000, null, null],
+  ['RA-PAST-TRA-01', 'Pastillas de freno traseras (juego)', 'mantenimiento', 'Frenos', null, 180000, null, null],
+  ['RA-DISC-DEL-01', 'Discos de freno delanteros (par)', 'mantenimiento', 'Frenos', null, 420000, null, null],
+  ['RA-LIQ-FRE-01', 'Líquido de frenos DOT 4 (1 L)', 'mantenimiento', 'Frenos', null, 38000, null, null],
+  ['RA-REF-BAT-01', 'Refrigerante batería/motor (4 L)', 'mantenimiento', 'Refrigeración', 'Sistema de gestión térmica', 120000, null, null],
+  ['RA-ACE-RED-01', 'Aceite de reductor (1 L)', 'mantenimiento', 'Tren motriz', null, 60000, null, null],
+  ['RA-ESC-LIM-01', 'Escobillas limpiaparabrisas (par)', 'mantenimiento', 'Carrocería', null, 55000, null, null],
+  ['RA-LLA-01', 'Llanta (unidad)', 'mantenimiento', 'Llantas', 'Medida según ficha del modelo', 480000, null, null],
+  ['RA-BAT12-01', 'Batería auxiliar 12 V', 'mantenimiento', 'Eléctrico', null, 380000, 12, null],
+  ['RA-FUS-KIT-01', 'Kit de fusibles y relés', 'mantenimiento', 'Eléctrico', null, 45000, null, null],
+  ['RA-LUZ-LED-01', 'Faro/luz LED (unidad)', 'mantenimiento', 'Iluminación', null, 150000, 12, null],
+  ['RA-BAT-TRAC-01', 'Batería de tracción (módulo/pack)', 'garantia', 'Batería de alto voltaje', 'Incluye BMS', 28000000, 96, 160000],
+  ['RA-MOT-01', 'Motor de tracción', 'garantia', 'Tren motriz', null, 9500000, 60, 100000],
+  ['RA-INV-01', 'Inversor / controlador del motor', 'garantia', 'Tren motriz', null, 5200000, 36, 60000],
+  ['RA-OBC-01', 'Cargador a bordo (OBC)', 'garantia', 'Carga', null, 3800000, 36, 60000],
+  ['RA-DCDC-01', 'Convertidor DC-DC', 'garantia', 'Eléctrico', null, 1900000, 36, 60000],
+  ['RA-COMP-AC-01', 'Compresor de aire acondicionado', 'garantia', 'Climatización', null, 2600000, 36, 60000],
+  ['RA-BOM-REF-01', 'Bomba de refrigeración', 'garantia', 'Refrigeración', null, 780000, 36, 60000],
+  ['RA-PANT-01', 'Pantalla central multimedia', 'garantia', 'Electrónica', 'Incluye tablet de cámaras', 2100000, 24, 40000],
+  ['RA-CAM-01', 'Cámara (reversa/360°) (unidad)', 'garantia', 'Electrónica', null, 450000, 24, 40000],
+  ['RA-SEN-PARK-01', 'Sensor de parqueo (unidad)', 'garantia', 'Electrónica', null, 160000, 24, 40000],
+  ['RA-AMORT-01', 'Amortiguador (unidad)', 'garantia', 'Suspensión', null, 520000, 24, 40000],
+  ['RA-TERM-DIR-01', 'Terminal/rótula de dirección', 'garantia', 'Dirección', null, 180000, 24, 40000],
+  ['RA-CABLE-T2-01', 'Cable de carga Tipo 2', 'garantia', 'Carga', null, 850000, 12, null],
+  ['RA-LLAVE-01', 'Llave / control de acceso', 'garantia', 'Electrónica', null, 320000, 12, null],
+];
+// Plan de mantenimiento (por nombre) -> repuestos del kit [sku, cantidad]
+const PLAN_KITS = { 'Revisión de frenos y cambio de pastillas si aplica': [['RA-PAST-DEL-01', 1], ['RA-PAST-TRA-01', 1]], 'Cambio de filtro de cabina': [['RA-FIL-CAB-01', 1]],
+  'Cambio de líquido de frenos': [['RA-LIQ-FRE-01', 1]], 'Revisión de refrigerante de batería y motor': [['RA-REF-BAT-01', 1]] };
+
 function seed(db) {
+
   if (!db.prepare('SELECT COUNT(*) c FROM vehicles').get().c) {
     const ins = db.prepare(`INSERT INTO vehicles (slug,brand,model,body,price,weekly_rent,range_km,seats,description,features,color,stock) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
     for (const v of SEED) ins.run(v.slug, v.brand, v.model, v.body, v.price, v.weekly, v.range_km ?? null, v.seats, v.description, JSON.stringify(v.features), v.color, v.stock);
   }
   for (const v of SEED) db.prepare('UPDATE vehicles SET price=?, weekly_rent=? WHERE slug=? AND weekly_rent=0').run(v.price, v.weekly, v.slug);
+  if (!db.prepare('SELECT COUNT(*) c FROM parts').get().c) {
+    const ins = db.prepare('INSERT INTO parts (sku,name,category,system,description,unit_cost,warranty_months,warranty_km) VALUES (?,?,?,?,?,?,?,?)');
+    const pv = db.prepare('INSERT INTO part_vehicles (part_id,vehicle_id) SELECT ?, id FROM vehicles');
+    for (const p of PARTS) pv.run(Number(ins.run(...p).lastInsertRowid));
+  }
   if (!db.prepare('SELECT COUNT(*) c FROM maintenance_plan').get().c) {
     const ins = db.prepare('INSERT INTO maintenance_plan (name,description,interval_months,interval_km) VALUES (?,?,?,?)');
     for (const p of PLAN) ins.run(...p);
+    const link = db.prepare('INSERT OR IGNORE INTO plan_parts (plan_id,part_id,qty) SELECT mp.id, p.id, ? FROM maintenance_plan mp, parts p WHERE mp.name=? AND p.sku=?');
+    for (const [plan, kit] of Object.entries(PLAN_KITS)) for (const [sku, q] of kit) link.run(q, plan, sku);
   }
 }

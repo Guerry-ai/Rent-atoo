@@ -10,11 +10,12 @@ export function checkPassword(pw) {
     throw bad('La contraseña debe tener mínimo 12 caracteres, con letras y números');
 }
 
-export function createUser(db, { email, name, role, password }) {
+export function createUser(db, { email, name, role, password, centerId = null }) {
   email = String(email || '').trim().toLowerCase();
   if (!EMAIL.test(email) || !String(name || '').trim() || !ROLES.includes(role)) throw bad('Datos de usuario inválidos');
   checkPassword(password);
-  try { return Number(db.prepare('INSERT INTO users (email,name,role,pass_hash) VALUES (?,?,?,?)').run(email, name.trim().slice(0, 80), role, hashPassword(password)).lastInsertRowid); }
+  if (centerId != null && !db.prepare('SELECT 1 FROM service_centers WHERE id=?').get(Number(centerId))) throw bad('Centro de servicio no encontrado', 404);
+  try { return Number(db.prepare('INSERT INTO users (email,name,role,pass_hash,center_id) VALUES (?,?,?,?,?)').run(email, name.trim().slice(0, 80), role, hashPassword(password), centerId).lastInsertRowid); }
   catch (e) { if (/UNIQUE/.test(e.message)) throw bad('El correo ya está registrado', 409); throw e; }
 }
 
@@ -24,7 +25,7 @@ export const auditor = (db) => (req, action, entity = null, entityId = null, det
 
 export const authMiddleware = (db) => wrap((req, res, next) => {
   const h = req.get('authorization') || '', tok = h.startsWith('Bearer ') ? h.slice(7) : '';
-  const u = tok && db.prepare(`SELECT u.id,u.email,u.name,u.role FROM sessions s JOIN users u ON u.id=s.user_id
+  const u = tok && db.prepare(`SELECT u.id,u.email,u.name,u.role,u.center_id FROM sessions s JOIN users u ON u.id=s.user_id
     WHERE s.token_hash=? AND s.expires_at>datetime('now') AND u.active=1`).get(sha256(tok));
   if (!u) throw bad('Sesión inválida o vencida', 401);
   req.user = u; next();
@@ -79,16 +80,17 @@ export function authRoutes({ db }) {
 export function userRoutes({ db }) {
   const r = Router(), audit = auditor(db);
   r.use(allow()); // solo admin
-  r.get('/users', wrap((req, res) => res.json(db.prepare('SELECT id,email,name,role,active,locked_until,created_at FROM users ORDER BY id').all())));
-  r.post('/users', wrap((req, res) => { const id = createUser(db, req.body || {}); audit(req, 'crear_usuario', 'user', id, req.body.role); res.status(201).json({ id }); }));
+  r.get('/users', wrap((req, res) => res.json(db.prepare('SELECT u.id,u.email,u.name,u.role,u.active,u.locked_until,u.created_at,u.center_id,c.name center FROM users u LEFT JOIN service_centers c ON c.id=u.center_id ORDER BY u.id').all())));
+  r.post('/users', wrap((req, res) => { const id = createUser(db, { ...(req.body || {}), centerId: req.body?.centerId ?? null }); audit(req, 'crear_usuario', 'user', id, req.body.role); res.status(201).json({ id }); }));
   r.patch('/users/:id', wrap((req, res) => {
     const id = Number(req.params.id), b = req.body || {}, u = db.prepare('SELECT * FROM users WHERE id=?').get(id);
     if (!u) throw bad('No encontrado', 404);
     if (id === req.user.id && (b.active === false || (b.role && b.role !== u.role))) throw bad('No puedes desactivarte ni cambiar tu propio rol');
     if (b.role !== undefined && !ROLES.includes(b.role)) throw bad('Rol inválido');
     if (b.password !== undefined) checkPassword(b.password);
-    db.prepare('UPDATE users SET role=?, active=?, pass_hash=?, failed_logins=0, locked_until=NULL WHERE id=?')
-      .run(b.role ?? u.role, (b.active ?? !!u.active) ? 1 : 0, b.password ? hashPassword(b.password) : u.pass_hash, id);
+    if (b.centerId != null && !db.prepare('SELECT 1 FROM service_centers WHERE id=?').get(Number(b.centerId))) throw bad('Centro de servicio no encontrado', 404);
+    db.prepare('UPDATE users SET role=?, active=?, pass_hash=?, center_id=?, failed_logins=0, locked_until=NULL WHERE id=?')
+      .run(b.role ?? u.role, (b.active ?? !!u.active) ? 1 : 0, b.password ? hashPassword(b.password) : u.pass_hash, b.centerId === undefined ? u.center_id : b.centerId, id);
     if (b.active === false || b.password) db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
     audit(req, 'editar_usuario', 'user', id, JSON.stringify({ role: b.role, active: b.active, password: !!b.password }));
     res.json({ ok: true });

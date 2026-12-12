@@ -68,6 +68,22 @@ async function mant() {
   document.querySelectorAll('[data-c]').forEach((b) => b.onclick = async () => { await P(`/appointments/${b.dataset.c}/cancel`, { method: 'POST' }); mant(); });
 }
 
+const AV = { disponible: ['ok', 'Disponible'], bajo: ['warn', 'Pocas unidades'], agotado: ['bad', 'Agotado'], sin_registro: ['warn', 'Sin registro'] };
+async function rep() {
+  const d = await P('/parts'), cats = { garantia: 'Garantía', mantenimiento: 'Mantenimiento' };
+  const draw = () => {
+    const f = $('#rq')?.value.toLowerCase() || '', c = $('#rc')?.value || '';
+    $('#rl').innerHTML = d.parts.filter((x) => (!c || x.category === c) && (!f || `${x.name} ${x.sku} ${x.system}`.toLowerCase().includes(f))).map((x) => `<tr><td>${esc(x.name)}<br><span class="small">${esc(x.sku)} · ${esc(x.system)}</span>${x.description ? `<br><span class="small">${esc(x.description)}</span>` : ''}</td>
+      <td>${cats[x.category]}</td><td>${x.warranty ? `${x.warranty.inWarranty ? '<span class="pill ok">Vigente</span>' : '<span class="pill bad">Vencida</span>'}<br><span class="small">hasta ${x.warranty.until}${x.warranty.km ? ` o ${x.warranty.km.toLocaleString('es-CO')} km` : ''}</span>` : '<span class="small">—</span>'}</td>
+      <td class="small">${esc(x.planServices.join(', ')) || '—'}</td>
+      <td>${x.availability.map((a) => `<div class="small">${esc(a.center)} (${esc(a.city)}): <span class="pill ${AV[a.status][0]}">${AV[a.status][1]}</span></div>`).join('') || '<span class="small">Sin centros</span>'}</td></tr>`).join('') || '<tr><td colspan="5" class="small">Sin resultados.</td></tr>';
+  };
+  $('#t-rep').innerHTML = `<div style="padding:0 5vw"><h3>Inventario de repuestos de tu vehículo</h3><p class="small">Repuestos de garantía y mantenimiento compatibles con tu vehículo y su disponibilidad en cada centro de servicio. Odómetro registrado: ${d.odometer.toLocaleString('es-CO')} km. Referencia según listado vigente del fabricante/operador; confirma con el centro antes de tu cita.</p>
+    <input id="rq" placeholder="Buscar repuesto, SKU o sistema"> <select id="rc"><option value="">Todas las categorías</option><option value="garantia">Garantía</option><option value="mantenimiento">Mantenimiento</option></select>
+    <table><thead><tr><th>Repuesto</th><th>Categoría</th><th>Garantía</th><th>Usado en</th><th>Disponibilidad por centro</th></tr></thead><tbody id="rl"></tbody></table></div>`;
+  $('#rq').oninput = draw; $('#rc').onchange = draw; draw();
+}
+
 async function actas() {
   const a = await P('/acts');
   $('#t-actas').innerHTML = a.map((x) => `<div class="card" style="margin-bottom:12px"><b>${x.number}</b> · ${esc(x.scheduled_at.replace('T', ' '))} · ${esc(x.center)}
@@ -82,7 +98,7 @@ async function insp() {
 }
 
 async function start() {
-  try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); actas(); insp();
+  try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); rep(); actas(); insp();
     let cmsg = '';
     if (q.get('contract')) {
       history.replaceState(null, '', location.pathname);

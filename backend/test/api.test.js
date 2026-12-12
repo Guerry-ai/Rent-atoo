@@ -365,3 +365,77 @@ test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', 
   assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'enviada');
   assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 7);
 });
+
+test('inventario de repuestos: catálogo, stock, consumo en acta y vista del conductor', async () => {
+  const P = { 'x-portal': contract.portalToken };
+  const mk = async (email, role, centerId) => { createUser(db, { email, name: role, role, password: PW, centerId }); return { authorization: 'Bearer ' + (await login(email)) }; };
+  const ins = { authorization: 'Bearer ' + (await login('ins@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) };
+  const c1 = (await call('GET', '/api/admin/service-centers', null, A)).b[0].id;
+  const c2 = (await call('POST', '/api/admin/service-centers', { name: 'Centro Sur', city: 'Cali', address: 'Cr 1 # 2-3', capacity: 2 }, A)).b.id;
+  const svc1 = await mk('srv1@ra.co', 'servicio', c1);
+
+  // lectura / escritura por rol
+  assert.equal((await call('GET', '/api/admin/parts', null, ins)).s, 403);
+  assert.equal((await call('GET', '/api/admin/parts', null, an)).s, 200);
+  assert.equal((await call('POST', '/api/admin/parts', { sku: 'T-1' }, an)).s, 403);
+
+  // catálogo y filtros
+  const all = (await call('GET', '/api/admin/parts', null, sv)).b;
+  assert.ok(all.length >= 20);
+  const v1 = (await call('GET', '/api/admin/parts?vehicle=nammi-430-plus', null, sv)).b;
+  assert.ok(v1.length > 0 && v1.every((p) => p.vehicles.includes(1)));
+  assert.ok((await call('GET', '/api/admin/parts?category=garantia', null, sv)).b.every((p) => p.category === 'garantia'));
+  assert.equal((await call('GET', '/api/admin/parts?category=zzz', null, sv)).s, 400);
+
+  // alta / edición / SKU duplicado
+  const np = await call('POST', '/api/admin/parts', { sku: 'TST-001', name: 'Repuesto de prueba', category: 'mantenimiento', system: 'Frenos', unitCost: 50000, warrantyMonths: 12, warrantyKm: 20000, vehicleIds: [1] }, sv);
+  assert.equal(np.s, 201);
+  assert.equal((await call('POST', '/api/admin/parts', { sku: 'TST-001', name: 'Dup', category: 'mantenimiento', system: 'Frenos', unitCost: 1, vehicleIds: [1] }, sv)).s, 409);
+  assert.equal((await call('POST', '/api/admin/parts', { sku: 'TST-002', name: 'Sin vehículo', category: 'mantenimiento', system: 'Frenos', unitCost: 1 }, sv)).s, 400);
+  const pid = np.b.id;
+  assert.equal((await call('PUT', `/api/admin/parts/${pid}`, { unitCost: 60000 }, sv)).s, 200);
+
+  // stock: entrada / baja con justificación / transferencia / insuficiente
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c1, delta: 5, reason: 'entrada' }, sv)).b.qty, 5);
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c1, delta: -1, reason: 'baja' }, sv)).s, 400); // sin justificación
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c1, delta: -1, reason: 'baja', note: 'daño en bodega' }, sv)).b.qty, 4);
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c1, delta: -99, reason: 'ajuste', note: 'conteo físico' }, sv)).s, 409);
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/transfer`, { fromCenterId: c1, toCenterId: c2, qty: 1 }, sv)).s, 200);
+  // servicio con centro asignado solo gestiona su centro
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c2, delta: 1, reason: 'entrada' }, svc1)).s, 403);
+  assert.equal((await call('POST', `/api/admin/parts/${pid}/stock`, { centerId: c1, delta: 1, reason: 'entrada' }, svc1)).s, 200);
+  assert.equal((await call('PUT', `/api/admin/parts/${pid}/stock-settings`, { centerId: c1, minQty: 10 }, sv)).s, 200);
+  assert.ok((await call('GET', '/api/admin/parts/low-stock', null, sv)).b.some((x) => x.partId === pid && x.centerId === c1));
+  const mv = (await call('GET', `/api/admin/parts/${pid}/movements`, null, sv)).b;
+  assert.ok(mv.length >= 4); assert.ok(mv.every((m) => m.reason));
+
+  // consumo en acta: incompatible, sin stock, garantía y descuento de stock
+  const day = new Date(Date.now() + 12 * 864e5); while (day.getUTCDay() === 0) day.setUTCDate(day.getUTCDate() + 1);
+  const ap = await call('POST', '/api/portal/appointments', { centerId: c1, scheduledAt: day.toISOString().slice(0, 10) + 'T10:00', type: 'revision' }, P);
+  assert.equal(ap.s, 201);
+  const other = all.find((p) => !p.vehicles.includes(1));
+  if (other) assert.equal((await call('POST', `/api/admin/appointments/${ap.b.id}/act`, { services: [{ name: 'x', cost: 0 }], parts: [{ partId: other.id, qty: 1, coverage: 'cliente' }] }, sv)).s, 400);
+  assert.equal((await call('POST', `/api/admin/appointments/${ap.b.id}/act`, { services: [{ name: 'x', cost: 0 }], parts: [{ partId: pid, qty: 50, coverage: 'garantia' }] }, sv)).s, 409);
+  assert.equal((await call('POST', `/api/admin/appointments/${ap.b.id}/act`, { services: [{ name: 'x', cost: 0 }], parts: [{ partId: pid, qty: 1, coverage: 'otra' }] }, sv)).s, 400);
+  const before = (await call('GET', '/api/admin/parts?q=TST-001', null, sv)).b[0].stock.find((s) => s.centerId === c1).qty;
+  const act = await call('POST', `/api/admin/appointments/${ap.b.id}/act`, { odometerIn: 10100, odometerOut: 10110, services: [{ name: 'Frenos', cost: 0 }],
+    parts: [{ partId: pid, qty: 2, coverage: 'garantia' }] }, svc1);
+  assert.equal(act.s, 201);
+  const after = (await call('GET', '/api/admin/parts?q=TST-001', null, sv)).b[0].stock.find((s) => s.centerId === c1).qty;
+  assert.equal(after, before - 2);
+  const a = (await call('GET', `/api/portal/acts/${act.b.id}`, null, P)).b;
+  assert.equal(a.parts.length, 1); assert.equal(a.parts[0].coverage, 'garantia'); assert.equal(a.total, 0);
+  assert.ok((await call('GET', `/api/admin/parts/${pid}/movements`, null, sv)).b.some((m) => m.reason === 'consumo_garantia' && m.ref === `acta:${act.b.id}`));
+
+  // vista del conductor: solo compatibles, sin costos ni cantidades, con garantía y disponibilidad
+  assert.equal((await call('GET', '/api/portal/parts')).s, 401);
+  const pv = (await call('GET', '/api/portal/parts', null, P)).b;
+  const mine = pv.parts.find((p) => p.sku === 'TST-001');
+  assert.ok(mine); assert.ok(mine.warranty.until); assert.equal(mine.warranty.km, 20000);
+  assert.ok(mine.availability.every((x) => ['disponible', 'bajo', 'agotado', 'sin_registro'].includes(x.status)));
+  assert.equal(JSON.stringify(pv).includes('unit_cost'), false); assert.equal(JSON.stringify(pv).includes('unitCost'), false); assert.equal(JSON.stringify(pv).includes('"qty"'), false);
+  assert.ok(pv.parts.length <= v1.length + 1);
+  // plan de mantenimiento ↔ repuestos
+  const kits = (await call('GET', '/api/admin/maintenance-plan/parts', null, sv)).b;
+  assert.ok(kits.length > 0);
+});

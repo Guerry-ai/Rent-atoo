@@ -1,6 +1,6 @@
 import { $, esc, money, api } from './common.js';
 const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
-const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia frente', licencia_reverso: 'Licencia reverso', otro: 'Documento adicional', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
@@ -13,7 +13,7 @@ $('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/aut
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, insp, users, audit })[b.dataset.t]();
+  ({ sol, flota, serv, rep, insp, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -73,16 +73,55 @@ async function serv() {
   <h4>Nuevo centro</h4><input id="cn" placeholder="Nombre"><input id="cc" placeholder="Ciudad"><input id="ca" placeholder="Dirección"><input id="cp" placeholder="Teléfono"><input id="ck" placeholder="Cupo por franja" value="2"><br><br><button id="addC">Crear</button><div class="msg err" id="sm"></div>
   <h4>Plan de mantenimiento (referencial: ajustar al manual oficial)</h4>${plan.map((x) => `<div class="row"><span>${esc(x.name)}</span><b>${x.interval_months} m${x.interval_km ? ` / ${x.interval_km} km` : ''}</b></div>`).join('')}</div>
   <div class="card"><h3>Agenda</h3><table><thead><tr><th>Fecha</th><th>Cliente</th><th>Centro</th><th>Estado</th><th></th></tr></thead><tbody>${ap.map((x) => `<tr><td>${esc(x.scheduled_at.replace('T', ' '))}</td><td>${esc(x.full_name)}<br><span class="small">${esc(x.plate)}</span></td><td>${esc(x.center)}</td><td>${pill(x.status)}</td>
-  <td>${x.act_id ? `<a href="acta.html?id=${x.act_id}" target="_blank">Acta</a>` : x.status !== 'cancelada' ? `<button data-act="${x.id}">Generar acta</button>` : ''}</td></tr>`).join('')}</tbody></table><div id="actf"></div></div></div>`;
+  <td>${x.act_id ? `<a href="acta.html?id=${x.act_id}" target="_blank">Acta</a>` : x.status !== 'cancelada' ? `<button data-act="${x.id}" data-veh="${x.vehicle_id}">Generar acta</button>` : ''}</td></tr>`).join('')}</tbody></table><div id="actf"></div></div></div>`;
   $('#addC').onclick = async () => { try { await A('/service-centers', { method: 'POST', body: { name: $('#cn').value, city: $('#cc').value, address: $('#ca').value, phone: $('#cp').value, capacity: Number($('#ck').value) } }); serv(); } catch (e) { $('#sm').textContent = e.message; } };
   document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
     $('#actf').innerHTML = `<h4>Acta de la cita #${b.dataset.act}</h4><input id="oi" placeholder="Odómetro entrada"><input id="oo" placeholder="Odómetro salida"><input id="bi" placeholder="Batería entrada %"><input id="bo" placeholder="Batería salida %">
     <label>Servicios (uno por línea: «idPlan|servicio|costo»; idPlan opcional)</label><textarea id="sv" rows="4" placeholder="1|Revisión general y diagnóstico|0&#10;|Lavado|20000"></textarea>
+    <label>Repuestos consumidos (uno por línea: «idRepuesto|cantidad|cobertura»; cobertura = garantia, mantenimiento o cliente)</label><textarea id="pt" rows="3" placeholder="3|1|garantia&#10;7|2|cliente"></textarea><div class="small" id="pl"></div>
     <input id="ob" placeholder="Observaciones"><input id="rb" placeholder="Recibe (nombre)"><br><br><button id="mkAct">Guardar acta</button><div class="msg err" id="am"></div>`;
+    A('/parts?vehicle=' + b.dataset.veh).then((l) => { $('#pl').textContent = 'Compatibles: ' + l.map((x) => `${x.id}=${x.name}`).join(' · '); }).catch(() => {});
     $('#mkAct').onclick = async () => { try {
       const services = $('#sv').value.split('\n').map((l) => l.split('|')).filter((x) => x.length >= 2).map(([planId, name, cost]) => ({ planId: Number(planId) || null, name, cost: Number(cost) || 0 }));
-      await A(`/appointments/${b.dataset.act}/act`, { method: 'POST', body: { odometerIn: $('#oi').value, odometerOut: $('#oo').value, batteryIn: $('#bi').value, batteryOut: $('#bo').value, services, observations: $('#ob').value, receivedBy: $('#rb').value } }); serv(); } catch (e) { $('#am').textContent = e.message; } };
+      const parts = $('#pt').value.split('\n').map((l) => l.split('|').map((v) => v.trim())).filter((x) => x.length === 3).map(([partId, qty, coverage]) => ({ partId: Number(partId), qty: Number(qty), coverage }));
+      await A(`/appointments/${b.dataset.act}/act`, { method: 'POST', body: { parts, odometerIn: $('#oi').value, odometerOut: $('#oo').value, batteryIn: $('#bi').value, batteryOut: $('#bo').value, services, observations: $('#ob').value, receivedBy: $('#rb').value } }); serv(); } catch (e) { $('#am').textContent = e.message; } };
   });
+}
+
+const CAT = { garantia: 'Garantía', mantenimiento: 'Mantenimiento' };
+async function rep() {
+  const me = await api('/api/auth/me', { headers: H() }), canW = ['admin', 'servicio'].includes(me.role);
+  const [veh, cts, low] = await Promise.all([api('/api/vehicles'), A('/service-centers'), A('/parts/low-stock')]);
+  const sel = $('#rv')?.value || '', cat = $('#rcat')?.value || '', qq = $('#rqq')?.value || '', lo = $('#rlo')?.checked ? '1' : '';
+  const l = await A(`/parts?vehicle=${encodeURIComponent(sel)}&category=${cat}&q=${encodeURIComponent(qq)}&lowOnly=${lo}`);
+  $('#t-rep').innerHTML = `<div style="padding:0 5vw"><h3>Inventario de repuestos (garantía y mantenimiento)</h3>
+   <p class="small">SKU, costos y garantías cargados son referenciales: reemplazar con el listado oficial del fabricante. ${low.length ? `<b class="neg">${low.length} ítems en o bajo el mínimo.</b>` : ''}</p>
+   <select id="rv"><option value="">Todos los vehículos</option>${veh.map((v) => `<option value="${v.id}" ${String(v.id) === sel ? 'selected' : ''}>${esc(v.model)}</option>`).join('')}</select>
+   <select id="rcat"><option value="">Garantía y mantenimiento</option><option value="garantia" ${cat === 'garantia' ? 'selected' : ''}>Garantía</option><option value="mantenimiento" ${cat === 'mantenimiento' ? 'selected' : ''}>Mantenimiento</option></select>
+   <input id="rqq" placeholder="Buscar nombre o SKU" value="${esc(qq)}"> <label><input type="checkbox" id="rlo" ${lo ? 'checked' : ''}> Solo stock bajo</label>
+   <table><thead><tr><th>Repuesto</th><th>Cat.</th><th>Vehículos</th><th>Costo</th><th>Garantía</th><th>Stock por centro (mín.)</th>${canW ? '<th></th>' : ''}</tr></thead><tbody>${l.map((x) => `<tr class="${x.active ? '' : 'small'}"><td>${esc(x.name)}<br><span class="small">${esc(x.sku)} · ${esc(x.system)}</span></td><td>${CAT[x.category]}</td>
+    <td class="small">${x.vehicles.map((id) => esc(veh.find((v) => v.id === id)?.model || id)).join(', ')}</td><td>${money(x.unitCost)}</td><td class="small">${x.warrantyMonths ? x.warrantyMonths + ' m' : '—'}${x.warrantyKm ? ` / ${x.warrantyKm.toLocaleString('es-CO')} km` : ''}</td>
+    <td>${x.stock.map((s) => `<div class="small ${s.low ? 'neg' : ''}">${esc(s.center)}: <b>${s.qty}</b> (${s.minQty})${s.bin ? ' · ' + esc(s.bin) : ''}</div>`).join('') || '<span class="small">Sin existencias</span>'}</td>
+    ${canW ? `<td><button class="ghost" data-st="${x.id}">Stock</button> <button class="ghost" data-mv="${x.id}">Historial</button></td>` : ''}</tr>`).join('') || '<tr><td colspan="7" class="small">Sin resultados.</td></tr>'}</tbody></table>
+   <div id="rp"></div>
+   ${canW ? `<div class="card" style="margin-top:14px"><h4>Nuevo repuesto</h4><input id="ps" placeholder="SKU (A-Z, 0-9, -)"><input id="pn" placeholder="Nombre"><input id="py" placeholder="Sistema (ej. Frenos)"><select id="pc"><option value="mantenimiento">Mantenimiento</option><option value="garantia">Garantía</option></select>
+   <input id="pk" placeholder="Costo unitario COP"><input id="pm" placeholder="Garantía (meses)"><input id="pg" placeholder="Garantía (km)"><br><label>Vehículos compatibles</label> ${veh.map((v) => `<label><input type="checkbox" class="pv" value="${v.id}"> ${esc(v.model)}</label>`).join(' ')}<br><br><button id="pa">Crear repuesto</button><div class="msg err" id="pe"></div></div>` : ''}</div>`;
+  for (const id of ['rv', 'rcat', 'rlo']) $('#' + id).onchange = rep; $('#rqq').onchange = rep;
+  if (!canW) return;
+  $('#pa').onclick = async () => { try { await A('/parts', { method: 'POST', body: { sku: $('#ps').value, name: $('#pn').value, system: $('#py').value, category: $('#pc').value, unitCost: Number($('#pk').value) || 0,
+    warrantyMonths: Number($('#pm').value) || null, warrantyKm: Number($('#pg').value) || null, vehicleIds: [...document.querySelectorAll('.pv:checked')].map((c) => Number(c.value)) } }); rep(); } catch (e) { $('#pe').textContent = e.message; } };
+  document.querySelectorAll('[data-st]').forEach((b) => b.onclick = () => {
+    $('#rp').innerHTML = `<div class="card"><h4>Movimiento de stock</h4><select id="sc">${cts.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+    <select id="sr"><option value="entrada">Entrada (+)</option><option value="ajuste">Ajuste (±)</option><option value="baja">Baja (−)</option></select><input id="sd" placeholder="Cantidad (con signo en ajuste/baja)"><input id="sn" placeholder="Justificación (obligatoria salvo entrada)">
+    <button id="sg">Registrar</button> <span class="small">Trasladar a:</span> <select id="tc">${cts.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select><input id="tq" placeholder="Cant."><button class="ghost" id="tg">Trasladar</button>
+    <span class="small">Mínimo:</span><input id="mn" placeholder="Mín."><button class="ghost" id="mg">Fijar mínimo</button><div class="msg err" id="se"></div></div>`;
+    const run = async (path, method, body) => { try { await A(`/parts/${b.dataset.st}${path}`, { method, body }); rep(); } catch (e) { $('#se').textContent = e.message; } };
+    $('#sg').onclick = () => run('/stock', 'POST', { centerId: Number($('#sc').value), reason: $('#sr').value, delta: Number($('#sd').value), note: $('#sn').value });
+    $('#tg').onclick = () => run('/transfer', 'POST', { fromCenterId: Number($('#sc').value), toCenterId: Number($('#tc').value), qty: Number($('#tq').value) });
+    $('#mg').onclick = () => run('/stock-settings', 'PUT', { centerId: Number($('#sc').value), minQty: Number($('#mn').value) });
+  });
+  document.querySelectorAll('[data-mv]').forEach((b) => b.onclick = async () => { const m = await A(`/parts/${b.dataset.mv}/movements`);
+    $('#rp').innerHTML = `<div class="card"><h4>Historial</h4><table><thead><tr><th>Fecha</th><th>Centro</th><th>Δ</th><th>Motivo</th><th>Ref.</th><th>Usuario</th><th>Nota</th></tr></thead><tbody>${m.map((x) => `<tr><td>${esc(x.created_at)}</td><td>${esc(x.center)}</td><td>${x.delta}</td><td>${esc(x.reason)}</td><td>${esc(x.ref || '')}</td><td class="small">${esc(x.user_email)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('')}</tbody></table></div>`; });
 }
 
 async function insp() {
@@ -97,12 +136,13 @@ async function insp() {
 }
 
 async function users() {
-  const u = await A('/users');
-  $('#t-users').innerHTML = `<div class="two"><div class="card"><h3>Usuarios</h3><table><thead><tr><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>${u.map((x) => `<tr><td>${esc(x.email)}<br><span class="small">${esc(x.name)}</span></td><td>${esc(x.role)}</td><td>${x.active ? pill('sin_hallazgos').replace('sin_hallazgos', 'activo') : pill('error').replace('error', 'inactivo')}</td>
+  const [u, cts] = await Promise.all([A('/users'), A('/service-centers')]);
+  $('#t-users').innerHTML = `<div class="two"><div class="card"><h3>Usuarios</h3><table><thead><tr><th>Correo</th><th>Rol</th><th>Centro</th><th>Estado</th><th></th></tr></thead><tbody>${u.map((x) => `<tr><td>${esc(x.email)}<br><span class="small">${esc(x.name)}</span></td><td>${esc(x.role)}</td><td class="small">${esc(x.center || '—')}</td><td>${x.active ? pill('sin_hallazgos').replace('sin_hallazgos', 'activo') : pill('error').replace('error', 'inactivo')}</td>
   <td><button class="ghost" data-tg="${x.id}" data-a="${x.active}">${x.active ? 'Desactivar' : 'Activar'}</button> <button class="ghost" data-pw="${x.id}">Nueva clave</button></td></tr>`).join('')}</tbody></table><div class="msg err" id="um"></div></div>
   <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>admin</option></select>
+  <label>Centro de servicio (solo rol servicio; opcional)</label><select id="nc"><option value="">Todos</option>${cts.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
   <label>Contraseña (≥12, letras y números)</label><input id="np" type="password"><br><br><button id="nu">Crear</button></div></div>`;
-  $('#nu').onclick = async () => { try { await A('/users', { method: 'POST', body: { email: $('#ne').value, name: $('#nn').value, role: $('#nr').value, password: $('#np').value } }); users(); } catch (e) { $('#um').textContent = e.message; } };
+  $('#nu').onclick = async () => { try { await A('/users', { method: 'POST', body: { email: $('#ne').value, name: $('#nn').value, role: $('#nr').value, centerId: $('#nc').value ? Number($('#nc').value) : null, password: $('#np').value } }); users(); } catch (e) { $('#um').textContent = e.message; } };
   document.querySelectorAll('[data-tg]').forEach((b) => b.onclick = async () => { try { await A(`/users/${b.dataset.tg}`, { method: 'PATCH', body: { active: b.dataset.a !== '1' } }); users(); } catch (e) { $('#um').textContent = e.message; } });
   document.querySelectorAll('[data-pw]').forEach((b) => b.onclick = async () => { const p = prompt('Nueva contraseña (≥12, letras y números):'); if (!p) return; try { await A(`/users/${b.dataset.pw}`, { method: 'PATCH', body: { password: p } }); alert('Contraseña actualizada y sesiones cerradas'); } catch (e) { $('#um').textContent = e.message; } });
 }

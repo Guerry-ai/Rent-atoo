@@ -29,6 +29,7 @@ npm test
 | Contrato y estado de cuenta | `portal.html` | Cargos semanales, abonos acumulados, saldo vencido, % de propiedad |
 | Pagos | `portal.html` | Wompi (checkout con PSE/tarjeta/Nequi). Webhook `POST /api/webhooks/wompi` con verificación de checksum, monto e idempotencia |
 | Mantenimiento | portal / admin | Centros de servicio, agenda con cupo, plan anual, acta de entrega imprimible (`acta.html`) con firma del cliente |
+| Inventario de repuestos | `admin.html` (Repuestos), `portal.html` (Repuestos), `acta.html` | Catálogo por vehículo (garantía / mantenimiento), stock y mínimo por centro, entradas/ajustes/bajas con justificación e historial, traslados entre centros, alertas de stock bajo, kits por servicio del plan. **Visible para** conductor (solo repuestos de su vehículo, garantía vigente/vencida y disponibilidad por centro, sin costos ni cantidades), Centro de servicio (gestiona su centro si el usuario tiene `center_id`) y analista (lectura). Al generar el acta se descuentan existencias (garantía / mantenimiento / a cargo del cliente) con validación de compatibilidad, stock y vigencia de garantía |
 | Inspecciones | `inspeccion.html` | 12 evidencias obligatorias por entrada/salida: 4 esquinas, VIN en parabrisas, capó, baúl, odómetro, tablero apagado/encendido, video modo D, video de cámaras en tablet. Repositorio por unidad |
 
 ## Variables de entorno
@@ -52,6 +53,7 @@ Configuración (JWT Grant): `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOC
 - **Verificaciones externas** (Policía, Contraloría, Procuraduría, SIMIT, DataCrédito): convenio/proveedor; integrar en `backend/src/providers.js`. Hoy se registran manualmente.
 - **Revisión legal** de `backend/src/legal.js` y del **modelo de contrato** (`backend/src/contract-pdf.js`, con cláusulas entre corchetes por definir: seguros, número de semanas de mora, domicilio contractual), plazos de retención y tasa frente a usura.
 - **Datos oficiales** de especificaciones técnicas y plan de mantenimiento.
+- **Inventario de repuestos:** los SKU son códigos internos, y costos/garantías son valores referenciales sembrados; reemplazar con el listado oficial (números de parte OEM, garantías del fabricante) y cargar existencias reales.
 
 ## Límites actuales
 - Identidad: revisión visual manual (sin biometría/liveness ni Registraduría); el GPS del navegador puede falsearse.
