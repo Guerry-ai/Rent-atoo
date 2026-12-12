@@ -1,0 +1,27 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inspección · Rent-atoo</title><link rel="stylesheet" href="style.css"></head><body>
+<header><b>📸 Inspección de vehículo</b><a href="admin.html">Admin</a></header>
+<div class="wiz" style="max-width:720px"><div id="start"><label>Token de personal</label><input id="tok" type="password"><label>Tu nombre</label><input id="nm">
+<label>Unidad</label><select id="unit"></select><label>Tipo</label><select id="kind"><option value="salida">Salida (entrega al conductor)</option><option value="entrada">Entrada (devolución)</option></select>
+<label>Odómetro (km)</label><input id="odo" type="number"><br><br><button id="open">Iniciar inspección</button><div class="msg err" id="m"></div></div>
+<div id="run" hidden><div class="prog"><div class="small" id="pl"></div><div class="bar"><i id="pb"></i></div></div><div id="slots"></div><br><button id="done">Cerrar inspección</button><div class="msg" id="dm"></div></div></div>
+<script type="module">
+import { $, esc, api, fileForm } from './common.js';
+const H = () => ({ 'x-admin-token': $('#tok').value || sessionStorage.ra_admin, 'x-admin-name': $('#nm').value || sessionStorage.ra_name || '' });
+const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
+let id, tries = 0;
+const load = async () => { if (!sessionStorage.ra_admin && !$('#tok').value) return; try { const u = await A('/units'); $('#unit').innerHTML = u.map((x) => `<option value="${x.id}">${esc(x.plate)} · ${esc(x.model)}</option>`).join(''); $('#m').textContent = ''; } catch (e) { $('#m').textContent = e.message; } };
+$('#tok').onchange = () => { sessionStorage.ra_admin = $('#tok').value; sessionStorage.ra_name = $('#nm').value; load(); }; load();
+$('#open').onclick = async () => { try { sessionStorage.ra_admin = $('#tok').value || sessionStorage.ra_admin; const r = await A('/inspections', { method: 'POST', body: { unitId: Number($('#unit').value), kind: $('#kind').value, odometer: Number($('#odo').value) || undefined } }); id = r.id; $('#start').hidden = true; $('#run').hidden = false; render(); } catch (e) { $('#m').textContent = e.message; } };
+async function render() {
+  const v = await A(`/inspections/${id}`), done = v.slots.length - v.missing.length;
+  $('#pl').textContent = `${done} de ${v.slots.length} evidencias`; $('#pb').style.width = `${(done / v.slots.length) * 100}%`;
+  $('#slots').innerHTML = v.slots.map((s) => `<div class="up ${s.media ? 'done' : ''}" data-s="${s.id}"><span>${s.media ? '✅ ' : ''}${esc(s.label)}<small>${s.type === 'video' ? 'Video' : 'Foto'}</small></span>
+    ${s.media ? (s.type === 'video' ? `<video src="${s.media.url}" width="90" muted></video>` : `<img src="${s.media.url}" width="70">`) : ''}
+    <input type="file" hidden accept="${s.type === 'video' ? 'video/*' : 'image/*'}" capture="environment"><button class="ghost">${s.media ? 'Repetir' : s.type === 'video' ? 'Grabar' : 'Capturar'}</button></div>`).join('');
+  document.querySelectorAll('.up').forEach((u) => { const i = u.querySelector('input'), b = u.querySelector('button'); b.onclick = () => i.click();
+    i.onchange = async () => { if (!i.files[0]) return; b.disabled = true; b.textContent = 'Subiendo…';
+      try { await A(`/inspections/${id}/media`, { method: 'POST', form: fileForm(i.files[0], { slot: u.dataset.s, capturedAt: new Date().toISOString() }) }); render(); } catch (e) { b.textContent = 'Reintentar'; b.disabled = false; $('#dm').className = 'msg err'; $('#dm').textContent = e.message; } }; });
+}
+$('#done').onclick = async () => { try { await A(`/inspections/${id}/complete`, { method: 'POST', body: { odometer: Number($('#odo').value) || undefined } }); $('#dm').className = 'msg ok'; $('#dm').textContent = 'Inspección cerrada y guardada en el repositorio.'; } catch (e) { $('#dm').className = 'msg err'; $('#dm').textContent = e.message; } };
+</script></body></html>

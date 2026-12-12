@@ -1,0 +1,95 @@
+import { $, esc, money, api } from './common.js';
+const H = () => ({ 'x-admin-token': sessionStorage.ra_admin, 'x-admin-name': sessionStorage.ra_name || '' });
+const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
+const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
+const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular' };
+
+$('#go').onclick = () => { sessionStorage.ra_admin = $('#tok').value; sessionStorage.ra_name = $('#nm').value; boot(); };
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
+  ({ sol, flota, serv, insp })[b.dataset.t]();
+});
+
+async function sol() {
+  const l = await A('/applications');
+  $('#t-sol').innerHTML = `<table><thead><tr><th>#</th><th>Solicitante</th><th>Doc</th><th>Vehículo</th><th>Cuota</th><th>Estado</th><th>Verif. pend.</th><th>Hallazgos</th><th></th></tr></thead><tbody>${l.map((a) =>
+    `<tr><td>${a.id}</td><td>${esc(a.full_name)}<br><span class="small">${esc(a.phone)}</span></td><td>${esc(a.doc_number)}</td><td>${esc(a.vehicle)}</td><td>${money(a.weekly_payment)} × ${a.weeks}</td><td>${pill(a.status)}</td><td>${a.pending_checks}</td><td class="${a.flagged ? 'neg' : ''}">${a.flagged}</td><td><button data-id="${a.id}">Abrir</button></td></tr>`).join('')}</tbody></table><div id="detail"></div>`;
+  document.querySelectorAll('[data-id]').forEach((b) => b.onclick = () => detail(b.dataset.id));
+}
+
+async function detail(id) {
+  const a = await A(`/applications/${id}`), d = a.data, p = d.personal;
+  const D = $('#detail');
+  D.innerHTML = `<div class="card" style="margin:16px 5vw"><h3>Solicitud #${a.id} · ${esc(p.fullName)} ${pill(a.status)}</h3>
+  <div class="two"><div><div class="row"><span>Documento</span><b>${p.docType} ${esc(p.docNumber)}</b></div><div class="row"><span>Nacimiento</span><b>${p.birthDate}</b></div>
+   <div class="row"><span>Contacto</span><b>${esc(p.email)} · ${esc(p.phone)}</b></div><div class="row"><span>Licencia</span><b>${esc(p.licenseCategory)} ${esc(p.licenseNumber)} (vence ${p.licenseExpiry})</b></div>
+   <div class="row"><span>Domicilio</span><b>${esc(d.domicilio.address)}, ${esc(d.domicilio.neighborhood)} · ${d.domicilio.housing}</b></div>
+   <div class="row"><span>Parqueadero</span><b>${esc(d.parqueadero.address)} (${d.parqueadero.type}) <a href="https://maps.google.com/?q=${d.parqueadero.lat},${d.parqueadero.lng}" target="_blank" rel="noopener">mapa</a></b></div>
+   <div class="row"><span>Celular</span><b>${esc(d.celular.carrier)} ${d.celular.plan}, a su nombre: ${d.celular.ownName ? 'sí (declarado)' : 'no'}</b></div>
+   <div class="row"><span>Otros vehículos</span><b>${d.vehiculos.hasOtherVehicles ? d.vehiculos.vehicles.map((v) => `${esc(v.plate)} ${esc(v.brand)} ${esc(v.model)} ${v.year} (${v.ownership})`).join('; ') : 'Declara no tener'}</b></div></div>
+  <div><h4>Plataformas</h4>${d.apps.apps.map((x) => `<div class="row"><span>${esc(x.platform)}</span><b>★${x.rating} · ${x.trips} viajes · ${x.monthsActive} m${x.acceptance != null ? ` · acept. ${x.acceptance}%` : ''}</b></div>`).join('')}
+   <h4>Referencias comerciales</h4>${d.celular.references.map((r) => `<div class="row"><span>${esc(r.name)} · ${esc(r.company)}<br><span class="small">${esc(r.relationship)}</span></span><b><a href="tel:${esc(r.phone)}">${esc(r.phone)}</a></b></div>`).join('')}</div></div>
+  <h4>Evidencias</h4><div class="thumbs">${a.files.map((f) => `<figure>${f.mime === 'application/pdf' ? `<a href="${f.url}" target="_blank">📄 PDF</a>` : `<a href="${f.url}" target="_blank"><img loading="lazy" src="${f.url}"></a>`}<figcaption>${LABEL[f.kind] || f.kind}${f.meta.platform ? ' · ' + f.meta.platform : ''}${f.meta.lat ? `<br>📍 ${f.meta.lat.toFixed(5)}, ${f.meta.lng.toFixed(5)}` : ''}</figcaption></figure>`).join('')}</div>
+  <h4>Verificaciones <button class="ghost" id="runChecks">Ejecutar proveedores</button></h4>
+  <table><thead><tr><th>Verificación</th><th>Estado</th><th>Notas / ref. informe</th><th></th></tr></thead><tbody>${a.checks.map((c) => `<tr><td>${esc(c.type)}<br><span class="small">${c.category}</span>${c.officialUrl ? ` <a href="${c.officialUrl}" target="_blank" rel="noopener">fuente oficial</a>` : ''}</td>
+   <td>${pill(c.status)}<br><span class="small">${esc(c.checked_by || '')} ${esc(c.checked_at || '')}</span></td>
+   <td><input data-n="${c.id}" placeholder="Notas" value="${esc(c.notes || '')}"><input data-r="${c.id}" placeholder="Ref. informe" value="${esc(c.report_ref || '')}"></td>
+   <td><select data-s="${c.id}">${['pendiente', 'sin_hallazgos', 'con_hallazgos', 'error'].map((s) => `<option ${s === c.status ? 'selected' : ''}>${s}</option>`).join('')}</select><button data-save="${c.id}">Guardar</button></td></tr>`).join('')}</tbody></table>
+  <p class="small">Consentimientos registrados: ${a.consents.length} (versión ${esc(a.consents[0]?.text_version)}, IP ${esc(a.consents[0]?.ip)}, firma “${esc(a.consents[0]?.signature_name)}”, ${esc(a.consents[0]?.accepted_at)}).</p>
+  <h4>Decisión</h4><input id="note" placeholder="Nota / justificación" value="${esc(a.review_note || '')}"><br><br>
+  <button data-st="en_revision" class="ghost">En revisión</button> <button data-st="aprobada">Aprobar</button> <button data-st="rechazada" class="ghost">Rechazar</button> <label style="display:inline"><input type="checkbox" id="ovr" style="width:auto"> aprobar con verificaciones abiertas (requiere justificación)</label>
+  <div class="msg err" id="dm"></div>
+  ${a.status === 'aprobada' ? `<h4>Crear contrato</h4><input id="unit" placeholder="ID de unidad (ver Flota)"><input id="start" type="date"><br><br><button id="mk">Crear contrato y estado de cuenta</button>` : ''}
+  ${a.contract ? `<p>Contrato #${a.contract.id} desde ${a.contract.start_date}</p>` : ''}</div>`;
+  const msg = (t) => { $('#dm').textContent = t; };
+  $('#runChecks').onclick = async () => { try { const r = await A(`/applications/${id}/checks/run`, { method: 'POST' }); msg(r.map((x) => `${x.type}: ${x.status}`).join(' · ')); } catch (e) { msg(e.message); } };
+  document.querySelectorAll('[data-save]').forEach((b) => b.onclick = async () => { const c = b.dataset.save;
+    try { await A(`/checks/${c}`, { method: 'PATCH', body: { status: D.querySelector(`[data-s="${c}"]`).value, notes: D.querySelector(`[data-n="${c}"]`).value, reportRef: D.querySelector(`[data-r="${c}"]`).value } }); detail(id); } catch (e) { msg(e.message); } });
+  document.querySelectorAll('[data-st]').forEach((b) => b.onclick = async () => { try { await A(`/applications/${id}`, { method: 'PATCH', body: { status: b.dataset.st, note: $('#note').value, override: $('#ovr').checked } }); detail(id); } catch (e) { msg(e.message); } });
+  if ($('#mk')) $('#mk').onclick = async () => { try { const r = await A(`/applications/${id}/contract`, { method: 'POST', body: { unitId: Number($('#unit').value), startDate: $('#start').value || undefined } }); msg(''); prompt('Código de acceso del portal del cliente (entrégaselo; no se vuelve a mostrar):', r.portalToken); detail(id); } catch (e) { msg(e.message); } };
+  D.scrollIntoView();
+}
+
+async function flota() {
+  const [u, c, v] = await Promise.all([A('/units'), A('/contracts'), api('/api/vehicles')]);
+  $('#t-flota').innerHTML = `<div class="two"><div class="card"><h3>Unidades</h3><table><thead><tr><th>ID</th><th>Modelo</th><th>Placa</th><th>VIN</th><th>Estado</th></tr></thead><tbody>${u.map((x) => `<tr><td>${x.id}</td><td>${esc(x.model)}</td><td>${esc(x.plate)}</td><td class="small">${esc(x.vin)}</td><td>${pill(x.status)}</td></tr>`).join('')}</tbody></table>
+  <h4>Registrar unidad</h4><select id="uv">${v.map((x) => `<option value="${x.id}">${esc(x.model)}</option>`).join('')}</select><input id="vin" placeholder="VIN (17)"><input id="plate" placeholder="Placa"><input id="yr" placeholder="Año"><br><br><button id="addU">Registrar</button><div class="msg err" id="um"></div></div>
+  <div class="card"><h3>Contratos</h3><table><thead><tr><th>#</th><th>Cliente</th><th>Placa</th><th>Cuota</th><th>Estado</th></tr></thead><tbody>${c.map((x) => `<tr><td>${x.id}</td><td>${esc(x.full_name)}<br><span class="small">${esc(x.phone)}</span></td><td>${esc(x.plate)}</td><td>${money(x.weekly_payment)}</td><td>${pill(x.status)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  $('#addU').onclick = async () => { try { await A('/units', { method: 'POST', body: { vehicleId: Number($('#uv').value), vin: $('#vin').value, plate: $('#plate').value, year: Number($('#yr').value) } }); flota(); } catch (e) { $('#um').textContent = e.message; } };
+}
+
+async function serv() {
+  const [sc, ap, plan] = await Promise.all([A('/service-centers'), A('/appointments'), A('/maintenance-plan')]);
+  $('#t-serv').innerHTML = `<div class="two"><div class="card"><h3>Centros de servicio</h3>${sc.map((x) => `<div class="row"><span>${esc(x.name)}<br><span class="small">${esc(x.city)} · ${esc(x.address)}</span></span><b>cupo ${x.capacity}/hora</b></div>`).join('')}
+  <h4>Nuevo centro</h4><input id="cn" placeholder="Nombre"><input id="cc" placeholder="Ciudad"><input id="ca" placeholder="Dirección"><input id="cp" placeholder="Teléfono"><input id="ck" placeholder="Cupo por franja" value="2"><br><br><button id="addC">Crear</button><div class="msg err" id="sm"></div>
+  <h4>Plan de mantenimiento (referencial: ajustar al manual oficial)</h4>${plan.map((x) => `<div class="row"><span>${esc(x.name)}</span><b>${x.interval_months} m${x.interval_km ? ` / ${x.interval_km} km` : ''}</b></div>`).join('')}</div>
+  <div class="card"><h3>Agenda</h3><table><thead><tr><th>Fecha</th><th>Cliente</th><th>Centro</th><th>Estado</th><th></th></tr></thead><tbody>${ap.map((x) => `<tr><td>${esc(x.scheduled_at.replace('T', ' '))}</td><td>${esc(x.full_name)}<br><span class="small">${esc(x.plate)}</span></td><td>${esc(x.center)}</td><td>${pill(x.status)}</td>
+  <td>${x.act_id ? `<a href="acta.html?id=${x.act_id}" target="_blank">Acta</a>` : x.status !== 'cancelada' ? `<button data-act="${x.id}">Generar acta</button>` : ''}</td></tr>`).join('')}</tbody></table><div id="actf"></div></div></div>`;
+  $('#addC').onclick = async () => { try { await A('/service-centers', { method: 'POST', body: { name: $('#cn').value, city: $('#cc').value, address: $('#ca').value, phone: $('#cp').value, capacity: Number($('#ck').value) } }); serv(); } catch (e) { $('#sm').textContent = e.message; } };
+  document.querySelectorAll('[data-act]').forEach((b) => b.onclick = () => {
+    $('#actf').innerHTML = `<h4>Acta de la cita #${b.dataset.act}</h4><input id="oi" placeholder="Odómetro entrada"><input id="oo" placeholder="Odómetro salida"><input id="bi" placeholder="Batería entrada %"><input id="bo" placeholder="Batería salida %">
+    <label>Servicios (uno por línea: «idPlan|servicio|costo»; idPlan opcional)</label><textarea id="sv" rows="4" placeholder="1|Revisión general y diagnóstico|0&#10;|Lavado|20000"></textarea>
+    <input id="ob" placeholder="Observaciones"><input id="rb" placeholder="Recibe (nombre)"><br><br><button id="mkAct">Guardar acta</button><div class="msg err" id="am"></div>`;
+    $('#mkAct').onclick = async () => { try {
+      const services = $('#sv').value.split('\n').map((l) => l.split('|')).filter((x) => x.length >= 2).map(([planId, name, cost]) => ({ planId: Number(planId) || null, name, cost: Number(cost) || 0 }));
+      await A(`/appointments/${b.dataset.act}/act`, { method: 'POST', body: { odometerIn: $('#oi').value, odometerOut: $('#oo').value, batteryIn: $('#bi').value, batteryOut: $('#bo').value, services, observations: $('#ob').value, receivedBy: $('#rb').value } }); serv(); } catch (e) { $('#am').textContent = e.message; } };
+  });
+}
+
+async function insp() {
+  const u = await A('/units');
+  $('#t-insp').innerHTML = `<div style="padding:0 5vw"><label>Unidad</label><select id="iu"><option value="">Selecciona…</option>${u.map((x) => `<option value="${x.id}">${esc(x.plate)} · ${esc(x.model)}</option>`).join('')}</select></div><div id="ig" style="padding:5vw"></div>`;
+  $('#iu').onchange = async () => {
+    if (!$('#iu').value) return;
+    const l = await A(`/units/${$('#iu').value}/inspections`);
+    $('#ig').innerHTML = l.map((i) => `<div class="card" style="margin-bottom:14px"><h4>${i.kind.toUpperCase()} #${i.id} ${pill(i.status)} · ${esc(i.created_at)} · ${esc(i.inspector)} · ${i.odometer ?? '—'} km</h4><div class="thumbs">${i.slots.map((s) => s.media
+      ? `<figure>${s.type === 'video' ? `<video src="${s.media.url}" controls preload="none"></video>` : `<a href="${s.media.url}" target="_blank"><img loading="lazy" src="${s.media.url}"></a>`}<figcaption>${esc(s.label)}</figcaption></figure>` : `<figure><div class="small neg">Falta: ${esc(s.label)}</div></figure>`).join('')}</div></div>`).join('') || '<p class="small">Sin inspecciones.</p>';
+  };
+}
+
+async function boot() {
+  try { await A('/applications'); $('#login').hidden = true; $('#main').hidden = false; sol(); }
+  catch (e) { $('#m').textContent = e.message; $('#login').hidden = false; $('#main').hidden = true; }
+}
+if (sessionStorage.ra_admin) boot();

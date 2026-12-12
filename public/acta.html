@@ -1,0 +1,19 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Acta de entrega</title><link rel="stylesheet" href="style.css"></head><body>
+<div class="wiz" style="max-width:800px"><div id="a"></div><p class="noprint"><button onclick="print()">Imprimir / PDF</button> <span id="sg"></span></p></div>
+<script type="module">
+import { esc, money, api, $ } from './common.js';
+const id = new URLSearchParams(location.search).get('id');
+const staff = sessionStorage.getItem('ra_admin'), portal = localStorage.getItem('ra_portal');
+const a = staff ? await api(`/api/admin/acts/${id}`, { headers: { 'x-admin-token': staff } }) : await api(`/api/portal/acts/${id}`, { headers: { 'x-portal': portal } });
+const km = (n) => (n == null ? '—' : n.toLocaleString('es-CO') + ' km'), pct = (n) => (n == null ? '—' : n + '%');
+$('#a').innerHTML = `<h1>Acta de entrega de mantenimiento ${a.number}</h1>
+<div class="card"><div class="row"><span>Cliente</span><b>${esc(a.full_name)} · CC ${esc(a.doc_number)}</b></div><div class="row"><span>Vehículo</span><b>${esc(a.brand)} ${esc(a.model)} ${a.year || ''} · Placa ${esc(a.plate)}</b></div>
+<div class="row"><span>VIN</span><b>${esc(a.vin)}</b></div><div class="row"><span>Centro de servicio</span><b>${esc(a.center)} · ${esc(a.center_address)}, ${esc(a.center_city)}</b></div>
+<div class="row"><span>Fecha de la cita</span><b>${esc(a.scheduled_at.replace('T', ' '))}</b></div>
+<div class="row"><span>Odómetro entrada → salida</span><b>${km(a.odometer_in)} → ${km(a.odometer_out)}</b></div><div class="row"><span>Batería entrada → salida</span><b>${pct(a.battery_in)} → ${pct(a.battery_out)}</b></div></div>
+<h3>Servicios efectuados</h3><table><thead><tr><th>Servicio</th><th>Notas</th><th>Costo</th></tr></thead><tbody>${a.services.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.notes)}</td><td>${money(s.cost)}</td></tr>`).join('')}<tr><td colspan="2"><b>Total</b></td><td><b>${money(a.total)}</b></td></tr></tbody></table>
+<h3>Observaciones</h3><p>${esc(a.observations) || '—'}</p>
+<div class="two" style="margin-top:40px"><div>Entrega (centro): <b>${esc(a.delivered_by)}</b><br>Recibe: <b>${esc(a.received_by) || '________'}</b></div><div>Firma cliente: <b>${a.customer_signed_at ? esc(a.customer_signature) + ' · ' + esc(a.customer_signed_at) : '________'}</b></div></div>`;
+if (!staff && !a.customer_signed_at) $('#sg').innerHTML = `<input id="sn" placeholder="Escribe tu nombre completo para firmar" style="width:280px"> <button id="sb">Firmar acta</button> <span id="se" class="err"></span>`;
+if ($('#sb')) $('#sb').onclick = async () => { try { await api(`/api/portal/acts/${id}/sign`, { method: 'POST', body: { signatureName: $('#sn').value }, headers: { 'x-portal': portal } }); location.reload(); } catch (e) { $('#se').textContent = e.message; } };
+</script></body></html>

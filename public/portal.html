@@ -1,0 +1,8 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mi cuenta · Rent-atoo</title><link rel="stylesheet" href="style.css"></head><body>
+<header><b>⚡ Rent-atoo · Mi cuenta</b><span id="who" class="small"></span></header>
+<div id="gate" style="padding:5vw;display:none"><div class="card" style="max-width:420px"><label>Código de acceso (te lo entregó Rent-atoo)</label><input id="code"><br><br><button id="go">Entrar</button><div class="msg err" id="gerr"></div></div></div>
+<div id="app" hidden>
+<div class="tabs"><button data-t="cuenta" class="on">Estado de cuenta</button><button data-t="mant">Mantenimiento y agenda</button><button data-t="actas">Actas</button><button data-t="insp">Inspecciones</button></div>
+<section id="t-cuenta"></section><section id="t-mant" hidden></section><section id="t-actas" hidden></section><section id="t-insp" hidden></section></div>
+<script type="module" src="portal.js"></script></body></html>

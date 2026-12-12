@@ -1,16 +1,7 @@
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Admin · Rent-atoo</title><link rel="stylesheet" href="style.css"></head><body>
-<header><b>⚡ Rent-atoo · Admin</b><a href="/">Sitio</a></header>
-<section><div class="card" style="max-width:420px"><label>Token de administrador</label><input id="tok" type="password"><br><br><button id="go">Entrar</button><div class="msg err" id="m"></div></div></section>
-<section><table id="t" hidden><thead><tr><th>#</th><th>Fecha</th><th>Cliente</th><th>Contacto</th><th>Vehículo</th><th>Enganche</th><th>Semanal</th><th>Estado</th></tr></thead><tbody></tbody></table></section>
-<script>
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const S=['nueva','contactada','aprobada','rechazada','entregada'];
-const H=()=>({'x-admin-token':sessionStorage.t,'content-type':'application/json'});
-async function load(){const r=await fetch('/api/admin/applications',{headers:H()});const b=await r.json();
- if(!r.ok){m.textContent=b.error;t.hidden=true;return}m.textContent='';t.hidden=false;
- t.tBodies[0].innerHTML=b.map(a=>`<tr><td>${a.id}</td><td>${esc(a.created_at)}</td><td>${esc(a.name)}<br><small>${esc(a.employment)}</small></td><td>${esc(a.email)}<br>${esc(a.phone)}</td><td>${esc(a.vehicle)}</td><td>${a.down_payment}</td><td>${a.weekly_payment} × ${a.weeks}</td>
- <td><select data-id="${a.id}">${S.map(s=>`<option ${s===a.status?'selected':''}>${s}</option>`).join('')}</select></td></tr>`).join('');}
-t.addEventListener('change',async e=>{if(e.target.dataset.id){const r=await fetch('/api/admin/applications/'+e.target.dataset.id,{method:'PATCH',headers:H(),body:JSON.stringify({status:e.target.value})});if(!r.ok)m.textContent='Error al actualizar'}});
-go.onclick=()=>{sessionStorage.t=tok.value;load()};if(sessionStorage.t)load();
-</script></body></html>
+<header><b>⚡ Rent-atoo · Admin</b><span><a href="inspeccion.html">Inspección (tablet)</a><a href="/">Sitio</a></span></header>
+<section id="login"><div class="card" style="max-width:420px"><label>Token de administrador</label><input id="tok" type="password"><label>Tu nombre (auditoría)</label><input id="nm"><br><br><button id="go">Entrar</button><div class="msg err" id="m"></div></div></section>
+<div id="main" hidden><div class="tabs"><button data-t="sol" class="on">Solicitudes</button><button data-t="flota">Flota y contratos</button><button data-t="serv">Servicio y actas</button><button data-t="insp">Evidencia por unidad</button></div>
+<section id="t-sol"></section><section id="t-flota" hidden></section><section id="t-serv" hidden></section><section id="t-insp" hidden></section></div>
+<script type="module" src="admin.js"></script></body></html>

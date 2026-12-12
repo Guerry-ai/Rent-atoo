@@ -1,15 +1,16 @@
+const bad = (m) => Object.assign(new Error(m), { status: 400 });
 // Cálculo rent-to-own: cuota semanal por amortización francesa.
 // El pago semanal incluye renta + abono a propiedad; el % de propiedad
 // crece con el capital amortizado más el enganche.
 export function quote({ price, downPayment, weeks, annualRate }) {
   price = Number(price); downPayment = Number(downPayment);
   weeks = Number(weeks); annualRate = Number(annualRate);
-  if (![price, downPayment, weeks, annualRate].every(Number.isFinite)) throw new Error('Parámetros inválidos');
-  if (price <= 0) throw new Error('Precio inválido');
-  if (!Number.isInteger(weeks) || weeks < 12 || weeks > 260) throw new Error('Plazo debe ser 12–260 semanas');
-  if (downPayment < price * 0.1) throw new Error('Enganche mínimo 10% del precio');
-  if (downPayment >= price) throw new Error('Enganche debe ser menor al precio');
-  if (annualRate < 0 || annualRate > 1) throw new Error('Tasa inválida');
+  if (![price, downPayment, weeks, annualRate].every(Number.isFinite)) throw bad('Parámetros inválidos');
+  if (price <= 0) throw bad('Precio inválido');
+  if (!Number.isInteger(weeks) || weeks < 12 || weeks > 260) throw bad('Plazo debe ser 12–260 semanas');
+  if (downPayment < price * 0.1) throw bad('Enganche mínimo 10% del precio');
+  if (downPayment >= price) throw bad('Enganche debe ser menor al precio');
+  if (annualRate < 0 || annualRate > 1) throw bad('Tasa inválida');
 
   const principal = price - downPayment;
   const r = annualRate / 52;

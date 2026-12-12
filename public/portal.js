@@ -1,0 +1,67 @@
+import { $, esc, money, api } from './common.js';
+const q = new URLSearchParams(location.search);
+if (q.get('t')) { localStorage.setItem('ra_portal', q.get('t')); history.replaceState(null, '', location.pathname + (q.get('paid') ? `?paid=${q.get('paid')}` : '')); }
+let code = localStorage.getItem('ra_portal');
+const H = () => ({ 'x-portal': code });
+const P = (p, o = {}) => api('/api/portal' + p, { ...o, headers: H() });
+
+$('#go').onclick = () => { code = $('#code').value.trim(); localStorage.setItem('ra_portal', code); start(); };
+document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  document.querySelectorAll('#app > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
+});
+
+async function cuenta() {
+  const s = await P('/statement'); $('#who').textContent = `${s.holder.full_name} · ${s.holder.plate}`;
+  const t = s.totals;
+  $('#t-cuenta').innerHTML = `<div class="two"><div class="card"><div class="small">Saldo vencido</div><div class="big ${t.overdue ? 'neg' : ''}">${money(t.overdue)}</div>
+    ${s.next ? `<div class="small">Próximo cobro: ${s.next.date} · ${money(s.next.amount)}</div>` : '<div class="small">Sin cobros pendientes</div>'}
+    <div class="row"><span>Pagado</span><b>${money(t.paid)}</b></div><div class="row"><span>Pendiente del contrato</span><b>${money(s.remainingToPay)}</b></div>
+    <div class="row"><span>Propiedad acumulada</span><b>${s.ownershipPct}%</b></div><div class="bar"><i style="width:${s.ownershipPct}%"></i></div>
+    <h4>Pagar con Wompi (PSE, tarjeta, Nequi)</h4><label>Monto</label><input id="amt" type="number" value="${t.overdue || s.next?.amount || ''}" min="5000">
+    <br><br><button id="pay" ${s.paymentsEnabled ? '' : 'disabled'}>Pagar</button><div class="msg" id="pm">${s.paymentsEnabled ? '' : 'Pagos en línea no disponibles'}</div></div>
+    <div class="card"><h4>Movimientos</h4><div style="max-height:420px;overflow:auto"><table><thead><tr><th>Fecha</th><th>Concepto</th><th>Cargo</th><th>Abono</th><th>Saldo</th></tr></thead><tbody>
+    ${s.entries.filter((e) => e.type !== 'cargo' || e.date <= new Date().toISOString().slice(0, 10) || true).map((e) => `<tr><td>${e.date}</td><td>${esc(e.concept)}</td><td>${e.debit ? money(e.debit) : ''}</td><td>${e.credit ? money(e.credit) : ''}</td><td>${money(e.balance)}</td></tr>`).join('')}</tbody></table></div></div></div>`;
+  $('#pay').onclick = async () => {
+    const m = $('#pm'); m.className = 'msg';
+    try {
+      const r = await P('/pay', { method: 'POST', body: { amount: Number($('#amt').value) } });
+      if (r.checkoutUrl) location.href = r.checkoutUrl;
+      else { await P('/pay/simulate', { method: 'POST', body: { reference: r.reference } }); m.className = 'msg ok'; m.textContent = 'Pago simulado aplicado'; cuenta(); }
+    } catch (e) { m.className = 'msg err'; m.textContent = e.message; }
+  };
+}
+
+async function mant() {
+  const m = await P('/maintenance'), pill = { realizado: 'ok', vencido: 'bad', pendiente: 'warn' };
+  $('#t-mant').innerHTML = `<div class="two"><div><h3>Programación anual</h3>${m.schedule.map((y) => `<div class="card" style="margin-bottom:12px"><h4>Año ${y.year}</h4>${y.items.map((i) =>
+    `<div class="row"><span>${esc(i.name)}<br><span class="small">${i.dueDate}${i.intervalKm ? ` · o cada ${i.intervalKm.toLocaleString('es-CO')} km` : ''}</span></span><span class="pill ${pill[i.status]}">${i.status}</span></div>`).join('')}</div>`).join('')}</div>
+    <div><div class="card"><h3>Agendar cita</h3><label>Centro de servicio</label><select id="ctr">${m.centers.map((c) => `<option value="${c.id}">${esc(c.name)} — ${esc(c.city)}</option>`).join('')}</select>
+    <label>Tipo</label><select id="typ"><option value="mantenimiento_programado">Mantenimiento programado</option><option value="revision">Revisión</option><option value="reparacion">Reparación</option></select>
+    <label>Fecha y hora (lun–sáb, 7:00–16:30)</label><input id="when" type="datetime-local" step="1800"><br><br><button id="book">Agendar</button><div class="msg" id="bm"></div></div>
+    <div class="card" style="margin-top:12px"><h4>Mis citas</h4>${m.appointments.map((a) => `<div class="row"><span>${esc(a.scheduled_at.replace('T', ' '))} · ${esc(a.center)}<br><span class="small">${esc(a.type)}</span></span><span>${a.status === 'programada' ? `<button class="ghost" data-c="${a.id}">Cancelar</button>` : `<span class="pill">${a.status}</span>`}</span></div>`).join('') || '<p class="small">Sin citas</p>'}</div></div></div>`;
+  $('#book').onclick = async () => { const b = $('#bm'); b.className = 'msg';
+    try { await P('/appointments', { method: 'POST', body: { centerId: Number($('#ctr').value), type: $('#typ').value, scheduledAt: $('#when').value } }); mant(); }
+    catch (e) { b.className = 'msg err'; b.textContent = e.message; } };
+  document.querySelectorAll('[data-c]').forEach((b) => b.onclick = async () => { await P(`/appointments/${b.dataset.c}/cancel`, { method: 'POST' }); mant(); });
+}
+
+async function actas() {
+  const a = await P('/acts');
+  $('#t-actas').innerHTML = a.map((x) => `<div class="card" style="margin-bottom:12px"><b>${x.number}</b> · ${esc(x.scheduled_at.replace('T', ' '))} · ${esc(x.center)}
+    <div class="small">${x.services.map((s) => esc(s.name)).join(', ')}</div><br>
+    <a class="btn" href="acta.html?id=${x.id}" target="_blank">Ver / imprimir</a> ${x.customer_signed_at ? `<span class="pill ok">Firmada ${esc(x.customer_signed_at)}</span>` : ''}</div>`).join('') || '<p class="small">Aún no hay actas.</p>';
+}
+
+async function insp() {
+  const list = await P('/inspections');
+  $('#t-insp').innerHTML = list.map((i) => `<div class="card" style="margin-bottom:12px"><h4>Inspección de ${i.kind} · ${esc(i.created_at)}</h4><div class="small">Odómetro: ${i.odometer ?? '—'} km</div><div class="thumbs">
+    ${i.slots.map((s) => s.media ? `<figure>${s.type === 'video' ? `<video src="${s.media.url}" controls preload="none"></video>` : `<img loading="lazy" src="${s.media.url}">`}<figcaption>${esc(s.label)}</figcaption></figure>` : '').join('')}</div></div>`).join('') || '<p class="small">Sin inspecciones registradas.</p>';
+}
+
+async function start() {
+  try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); actas(); insp();
+    if (q.get('paid')) $('#t-cuenta').insertAdjacentHTML('afterbegin', '<p class="ok" style="padding:0 5vw">Procesando tu pago… se reflejará en tu estado de cuenta al confirmarse.</p>'); }
+  catch (e) { $('#gate').style.display = 'block'; $('#app').hidden = true; if (code) $('#gerr').textContent = e.message; }
+}
+code ? start() : ($('#gate').style.display = 'block');
