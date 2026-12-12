@@ -1,6 +1,6 @@
 import { $, esc, money, api } from './common.js';
 const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
-const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], cont: ['admin', 'contador'], users: ['admin'], audit: ['admin'] };
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], cont: ['admin', 'contador'], cart: ['admin', 'gerente', 'analista'], conc: ['admin', 'contador', 'gerente'], integ: ['admin', 'gerente'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia frente', licencia_reverso: 'Licencia reverso', otro: 'Documento adicional', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
@@ -13,7 +13,7 @@ $('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/aut
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, rep, kb, insp, cont, users, audit })[b.dataset.t]();
+  ({ sol, flota, serv, rep, kb, insp, cont, cart, conc, integ, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -193,7 +193,7 @@ async function users() {
   const [u, cts] = await Promise.all([A('/users'), A('/service-centers')]);
   $('#t-users').innerHTML = `<div class="two"><div class="card"><h3>Usuarios</h3><table><thead><tr><th>Correo</th><th>Rol</th><th>Centro</th><th>Estado</th><th></th></tr></thead><tbody>${u.map((x) => `<tr><td>${esc(x.email)}<br><span class="small">${esc(x.name)}</span></td><td>${esc(x.role)}</td><td class="small">${esc(x.center || '—')}</td><td>${x.active ? pill('sin_hallazgos').replace('sin_hallazgos', 'activo') : pill('error').replace('error', 'inactivo')}</td>
   <td><button class="ghost" data-tg="${x.id}" data-a="${x.active}">${x.active ? 'Desactivar' : 'Activar'}</button> <button class="ghost" data-pw="${x.id}">Nueva clave</button></td></tr>`).join('')}</tbody></table><div class="msg err" id="um"></div></div>
-  <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>contador</option><option>admin</option></select>
+  <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>contador</option><option>gerente</option><option>admin</option></select>
   <label>Centro de servicio (solo rol servicio; opcional)</label><select id="nc"><option value="">Todos</option>${cts.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
   <label>Contraseña (≥12, letras y números)</label><input id="np" type="password"><br><br><button id="nu">Crear</button></div></div>`;
   $('#nu').onclick = async () => { try { await A('/users', { method: 'POST', body: { email: $('#ne').value, name: $('#nn').value, role: $('#nr').value, centerId: $('#nc').value ? Number($('#nc').value) : null, password: $('#np').value } }); users(); } catch (e) { $('#um').textContent = e.message; } };
@@ -205,6 +205,52 @@ async function audit() {
   const l = await A('/audit?limit=300');
   $('#t-audit').innerHTML = `<div style="padding:0 5vw"><button class="ghost" id="ret">Ejecutar política de retención ahora</button> <span class="small" id="rm"></span></div><table><thead><tr><th>Fecha (UTC)</th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Detalle</th><th>IP</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(x.at)}</td><td>${esc(x.user_email)}</td><td>${esc(x.action)}</td><td>${esc(x.entity)} ${esc(x.entity_id)}</td><td class="small">${esc(x.detail)}</td><td class="small">${esc(x.ip)}</td></tr>`).join('')}</tbody></table>`;
   $('#ret').onclick = async () => { const r = await A('/retention/run', { method: 'POST' }); $('#rm').textContent = `Borradores eliminados: ${r.drafts} · Rechazadas anonimizadas: ${r.rejected}`; };
+}
+
+const pre = (o) => `<pre class="small" style="white-space:pre-wrap">${esc(JSON.stringify(o, null, 1))}</pre>`;
+const bt = (t, a = '') => `<button class="ghost" ${a}>${t}</button>`;
+
+async function cart() {
+  const [p, ac] = await Promise.all([A('/management/portfolio'), A('/management/actions?status=abierta')]), k = p.kpis, T = $('#t-cart');
+  T.innerHTML = `<div style="padding:0 5vw"><h3>Cartera vencida</h3><div class="two"><div><div class="row"><span>Cartera vencida</span><b>${money(k.overdueTotal)}</b></div><div class="row"><span>Conductores en mora</span><b>${k.driversInArrears} de ${k.activeContracts} (${(k.arrearsRate * 100).toFixed(1)}%)</b></div><div class="row"><span>Recaudo / facturado</span><b>${(k.collectionRate * 100).toFixed(1)}%</b></div></div>
+  <div>${p.stages.map((s) => `<div class="row"><span>${esc(s.label)}</span><b>${p.byStage[s.id].drivers} · ${money(p.byStage[s.id].amount)}</b></div>`).join('')}</div></div>
+  <table><thead><tr><th>Conductor</th><th>Placa</th><th>Vencido</th><th>Días</th><th>Etapa</th><th>Último pago</th><th>Acc. abiertas</th><th></th></tr></thead><tbody>${p.rows.map((r) => `<tr><td>${esc(r.holder)}<br><span class="small">${esc(r.phone || '')}</span></td><td>${esc(r.plate)}</td><td>${money(r.overdue)}</td><td>${r.overdueDays}</td><td>${pill(r.stageLabel)}</td><td>${r.lastPayment ? `${r.lastPayment.date} · ${money(r.lastPayment.amount)}` : '—'}</td><td>${r.openActions}</td><td>${bt('Acciones', `data-d="${r.contractId}"`)}</td></tr>`).join('')}</tbody></table><div id="cd"></div>
+  <p class="small">Acciones abiertas: ${ac.length}. Playbook referencial: validar con asesoría jurídica (Ley 2300 de 2023 sobre contacto de cobro; Ley 1581 de 2012).</p></div>`;
+  T.querySelectorAll('[data-d]').forEach((b) => b.onclick = async () => {
+    const d = await A(`/management/drivers/${b.dataset.d}`), id = b.dataset.d;
+    $('#cd').innerHTML = `<div class="card"><h4>${esc(d.contract.full_name)} · ${esc(d.contract.plate)} · acciones sugeridas por parte</h4>${d.suggested.map((s) => `<div class="row"><span><b>${esc(s.label)}</b><br>${s.actions.map((a) => `<span class="small">• ${esc(a)} <a href="#" data-reg="${s.party}" data-type="${esc(a)}">registrar</a></span>`).join('<br>')}</span></div>`).join('')}
+    <h4>Seguimiento</h4>${d.actions.map((a) => `<div class="row"><span>${esc(a.party)} · ${esc(a.type)} ${pill(a.status)}</span>${a.status === 'abierta' ? bt('Cerrar', `data-done="${a.id}"`) : ''}</div>`).join('') || '<p class="small">Sin acciones.</p>'}</div>`;
+    $('#cd').querySelectorAll('[data-reg]').forEach((a) => a.onclick = async (e) => { e.preventDefault(); await A('/management/actions', { method: 'POST', body: { contractId: Number(id), party: a.dataset.reg, type: a.dataset.type } }); cart(); });
+    $('#cd').querySelectorAll('[data-done]').forEach((x) => x.onclick = async () => { await A(`/management/actions/${x.dataset.done}`, { method: 'PATCH', body: { status: 'hecha' } }); cart(); });
+  });
+}
+
+async function conc() {
+  const [runs, sm, au] = await Promise.all([A('/reconciliation/runs'), A('/reconciliation/summary'), A('/reconciliation/audit')]), T = $('#t-conc');
+  T.innerHTML = `<div style="padding:0 5vw"><h3>Conciliación y auditoría de pagos</h3>
+  <div class="card"><h4>Cargar reporte de transacciones Wompi (CSV)</h4><input type="file" id="cf2" accept=".csv,text/csv"> <input type="date" id="cfr"> <input type="date" id="cto"> <button id="cgo">Conciliar</button> ${bt('Consultar pendientes en Wompi', 'id="crf"')} <span class="small" id="cm"></span></div>
+  <div class="card"><h4>Auditoría de integridad ${pill(au.ok ? 'sin_hallazgos' : 'con_hallazgos')}</h4>${au.findings.map((f) => `<div class="row"><span>${esc(f.code)} · ${esc(f.severity)}</span><b>${f.count}</b></div>`).join('') || '<p class="small">Pagos, abonos y estado de cuenta consistentes.</p>'}</div>
+  <h4>Corridas</h4><table><thead><tr><th>#</th><th>Fecha</th><th>Resumen</th><th>Abiertas</th><th></th></tr></thead><tbody>${runs.map((r) => `<tr><td>${r.id}</td><td>${esc(r.created_at)}</td><td class="small">${Object.entries(r.summary).map(([k, v]) => `${k}: ${v}`).join(' · ')}</td><td>${r.open}</td><td>${bt('Ver', `data-r="${r.id}"`)}</td></tr>`).join('')}</tbody></table><div id="cr"></div></div>`;
+  $('#cgo').onclick = async () => { const f = $('#cf2').files[0]; if (!f) { $('#cm').textContent = 'Selecciona el CSV'; return; } const fd = new FormData(); fd.append('file', f); if ($('#cfr').value) fd.append('from', $('#cfr').value); if ($('#cto').value) fd.append('to', $('#cto').value);
+    try { const r = await fetch('/api/admin/reconciliation/runs', { method: 'POST', headers: H(), body: fd }); const b = await r.json(); if (!r.ok) throw new Error(b.error); conc(); } catch (e) { $('#cm').textContent = e.message; } };
+  $('#crf').onclick = async () => { try { const r = await A('/reconciliation/refresh-pending', { method: 'POST' }); $('#cm').textContent = `Consultados ${r.checked} · aprobados ${r.approved}`; } catch (e) { $('#cm').textContent = e.message; } };
+  T.querySelectorAll('[data-r]').forEach((b) => b.onclick = async () => {
+    const d = await A(`/reconciliation/runs/${b.dataset.r}?open=1`);
+    $('#cr').innerHTML = `<table><thead><tr><th>Referencia</th><th>Estado</th><th>Gravedad</th><th>Sistema</th><th>Wompi</th><th>Resolver</th></tr></thead><tbody>${d.items.map((i) => `<tr><td>${esc(i.reference)}</td><td>${pill(i.status)}</td><td>${esc(i.severity)}</td><td>${i.our_amount == null ? '—' : money(i.our_amount)}</td><td>${i.their_amount == null ? '—' : money(i.their_amount)}</td>
+      <td><select data-res="${i.id}"><option>acreditar</option><option>ajuste_documentado</option><option>descartar</option></select><input data-note="${i.id}" placeholder="Nota (mín. 5)"> ${bt('OK', `data-ok="${i.id}"`)}</td></tr>`).join('')}</tbody></table>`;
+    $('#cr').querySelectorAll('[data-ok]').forEach((x) => x.onclick = async () => { const id = x.dataset.ok; try { await A(`/reconciliation/items/${id}/resolve`, { method: 'POST', body: { resolution: $('#cr').querySelector(`[data-res="${id}"]`).value, note: $('#cr').querySelector(`[data-note="${id}"]`).value } }); conc(); } catch (e) { alert(e.message); } });
+  });
+}
+
+async function integ() {
+  const [st, ev, keys, un] = await Promise.all([A('/integrations/status'), A('/integrations/events?limit=50'), A('/integrations/keys').catch(() => []), A('/telemetry/units')]), T = $('#t-integ');
+  T.innerHTML = `<div style="padding:0 5vw"><h3>Integraciones</h3><table><thead><tr><th>Proveedor</th><th>Configurado</th><th>Último evento</th></tr></thead><tbody>${st.map((s) => `<tr><td>${esc(s.name || s.id)}<br><span class="small">${esc(s.needs || '')}</span></td><td>${pill(s.configured ? 'sin_hallazgos' : 'pendiente')} <span class="small">${esc(s.mode || '')}</span></td><td class="small">${s.last ? `${esc(s.last.created_at)} · ${esc(s.last.kind)} · ${esc(s.last.status)}` : '—'}</td></tr>`).join('')}</tbody></table>
+  <h4>Claves de API (/api/v1, documentación en /api/v1/openapi.json)</h4>${keys.map((k) => `<div class="row"><span>${esc(k.name)} · ${esc(k.scopes.join(','))} · ${esc(k.prefix)}…</span>${k.active ? bt('Revocar', `data-rk="${k.id}"`) : pill('revocada')}</div>`).join('')}
+  <input id="kn" placeholder="Nombre"><select id="ks"><option>telemetry</option><option>marketplace</option><option>checks</option><option>read</option></select> ${bt('Crear clave', 'id="kc"')} <span class="small" id="km"></span>
+  <h4>Telemetría</h4><table><thead><tr><th>Placa</th><th>Último reporte</th><th>SOC</th><th>Odómetro</th><th>Fallas</th></tr></thead><tbody>${un.map((u) => `<tr><td>${esc(u.plate)}</td><td>${esc(u.ts || '—')}</td><td>${u.soc ?? '—'}</td><td>${u.odometer ?? '—'}</td><td>${esc((u.faults || []).join(', '))}</td></tr>`).join('')}</tbody></table>
+  <h4>Bitácora</h4><table><thead><tr><th>Fecha</th><th>Proveedor</th><th>Dir.</th><th>Tipo</th><th>Estado</th><th>Ref.</th></tr></thead><tbody>${ev.map((e) => `<tr><td>${esc(e.created_at)}</td><td>${esc(e.provider)}</td><td>${esc(e.direction)}</td><td>${esc(e.kind)}</td><td>${pill(e.status)}</td><td>${esc(e.ref || '')}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#kc').onclick = async () => { try { const r = await A('/integrations/keys', { method: 'POST', body: { name: $('#kn').value, scopes: [$('#ks').value] } }); $('#km').textContent = `Guárdala ahora (se muestra una sola vez): ${r.key}`; } catch (e) { $('#km').textContent = e.message; } };
+  T.querySelectorAll('[data-rk]').forEach((b) => b.onclick = async () => { await A(`/integrations/keys/${b.dataset.rk}`, { method: 'DELETE' }); integ(); });
 }
 
 async function boot() {

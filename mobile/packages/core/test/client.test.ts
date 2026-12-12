@@ -13,11 +13,12 @@ import { createApp } from '../../../../backend/src/app.js';
 import { createUser } from '../../../../backend/src/routes/auth.js';
 // @ts-ignore
 import { createCharges } from '../../../../backend/src/finance.js';
-import { createDriverApi, createServiceApi, ApiError, parsePortalCode, money } from '../src/index.ts';
+import { createDriverApi, createServiceApi, createManagerApi, ApiError, parsePortalCode, money } from '../src/index.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rm-'));
 const db = openDb(':memory:');
 const PW = 'Contrasena-Segura-123';
+createUser(db, { email: 'gerente@ra.co', name: 'Gerente', role: 'gerente', password: 'Contrasena-Segura-123' });
 createUser(db, { email: 'taller@ra.co', name: 'Taller', role: 'servicio', password: PW });
 const app = createApp(db, { uploadDir: dir, fileKey: crypto.randomBytes(32), payments: { simulate: true }, baseUrl: 'http://app.test' }).listen(0);
 const baseUrl = `http://localhost:${(app.address() as { port: number }).port}`;
@@ -84,4 +85,30 @@ test('taller: sesión, agenda, acta con repuestos, stock e inspección con evide
   const v = await s.inspection(insp.id); assert.equal(v.missing.length, 11); assert.ok(v.slots.find((x) => x.id === 'odometro')!.media);
   await assert.rejects(s.completeInspection(insp.id), (e: ApiError) => e.status === 409 || e.status === 400); // evidencia incompleta
   await s.logout(); await assert.rejects(s.me(), (e: ApiError) => e.status === 401); assert.equal(expired, 1);
+});
+
+test('conductor: historial de pagos y verificación del pago pendiente', async () => {
+  const d = createDriverApi({ baseUrl, code: () => code });
+  const h = await d.payments();
+  assert.ok(h.payments.length >= 1); assert.equal(h.payments[0].status, 'pendiente'); assert.ok(h.totals.pending >= 1);
+  const r = await d.refreshPayment(h.payments[0].reference); assert.equal(r.status, 'pendiente'); // sin Wompi configurado no se consulta
+  await assert.rejects(d.refreshPayment('NOEXISTE'), (e: ApiError) => e.status === 404);
+});
+
+test('gerencia: cartera vencida por conductor, acciones por parte y seguimiento', async () => {
+  let tok: string | null = null;
+  const m = createManagerApi({ baseUrl, token: () => tok });
+  await assert.rejects(m.login('gerente@ra.co', 'mala-clave-123'), (e: ApiError) => e.status === 401);
+  tok = (await m.login('gerente@ra.co', PW)).token; assert.equal((await m.me()).role, 'gerente');
+  const p = await m.portfolio(); const row = p.rows.find((x) => x.contractId === cid)!;
+  assert.ok(row && row.overdue > 0 && row.overdueDays > 0); assert.equal(p.kpis.overdueTotal, p.rows.reduce((s, x) => s + x.overdue, 0));
+  const dr = await m.driver(cid); assert.equal(dr.contract.plate, 'ABC12D'); assert.ok(dr.suggested.length > 0);
+  const a = await m.logAction({ contractId: cid, party: 'cobranza', type: 'Llamar y pactar fecha de pago' });
+  assert.equal((await m.actions({ party: 'cobranza', status: 'abierta' })).some((x) => x.id === a.id), true);
+  await m.closeAction(a.id, 'hecha', 'Pagará el viernes');
+  await assert.rejects(m.closeAction(a.id, 'hecha'), (e: ApiError) => e.status === 404);
+  assert.equal((await m.reconciliation()).integrityOk, true);
+  // un rol de taller no accede a la cartera
+  const s = createServiceApi({ baseUrl, token: () => tok }); tok = (await s.login('taller@ra.co', PW)).token;
+  await assert.rejects(m.portfolio(), (e: ApiError) => e.status === 403);
 });

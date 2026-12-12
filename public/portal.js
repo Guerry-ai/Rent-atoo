@@ -9,6 +9,7 @@ $('#go').onclick = () => { code = $('#code').value.trim(); localStorage.setItem(
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#app > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
+  if (b.dataset.t === 'pagos') pagos();
 });
 
 async function cuenta() {
@@ -124,3 +125,11 @@ async function start() {
   catch (e) { $('#gate').style.display = 'block'; $('#app').hidden = true; if (code) $('#gerr').textContent = e.message; }
 }
 code ? start() : ($('#gate').style.display = 'block');
+
+async function pagos() {
+  const h = await P('/payments');
+  $('#t-pagos').innerHTML = `<div class="card"><h3>Historial de pagos (pasarela Wompi)</h3><div class="row"><span>Total aprobado</span><b>${money(h.totals.approved)}</b></div><div class="row"><span>Pendientes</span><b>${h.totals.pending}</b></div>
+  <table><thead><tr><th>Fecha</th><th>Referencia</th><th>Valor</th><th>Medio</th><th>Estado</th><th></th></tr></thead><tbody>${h.payments.map((p) => `<tr><td>${esc((p.updatedAt || p.createdAt || '').slice(0, 16))}</td><td class="small">${esc(p.reference)}</td><td>${money(p.amount)}</td><td>${esc(p.method || '—')}</td><td><span class="pill ${p.status === 'aprobado' ? 'ok' : p.status === 'pendiente' ? 'warn' : 'bad'}">${esc(p.status)}</span></td>
+  <td>${p.status === 'pendiente' ? `<button class="ghost" data-rf="${esc(p.reference)}">Verificar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">Sin pagos registrados</td></tr>'}</tbody></table><div class="msg" id="pgm"></div></div>`;
+  $('#t-pagos').querySelectorAll('[data-rf]').forEach((b) => b.onclick = async () => { try { const r = await P(`/payments/${b.dataset.rf}/refresh`, { method: 'POST' }); $('#pgm').textContent = `Estado: ${r.status}`; pagos(); } catch (e) { $('#pgm').textContent = e.message; } });
+}

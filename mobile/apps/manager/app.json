@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Rent-atoo Gerencia",
+    "slug": "rentatoo-manager",
+    "version": "1.0.0",
+    "scheme": "rentatoo-manager",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": { "bundleIdentifier": "co.rentatoo.manager", "supportsTablet": true },
+    "android": { "package": "co.rentatoo.manager" },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "experiments": { "typedRoutes": false }
+  }
+}

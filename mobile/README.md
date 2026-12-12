@@ -12,7 +12,7 @@ El backend de contabilidad es el módulo `accounting` del servidor (ver README p
 ## Estructura
 - `packages/core`: cliente tipado de la API (conductor y servicio), manejo de errores/401, formatos. **Probado contra el backend real** (`npm test`).
 - `packages/ui`: componentes y tema compartidos.
-- `apps/driver`, `apps/service`: pantallas (rutas en `app/`).
+- `apps/driver` (incluye **Pagos**: historial Wompi y verificación de pendientes), `apps/service`, `apps/manager` (**app gerencial**: cartera vencida por conductor, acciones por parte con seguimiento y estado de conciliación; roles `gerente`, `analista`, `admin`): pantallas (rutas en `app/`).
 
 ## Ejecutar
 ```bash
@@ -25,11 +25,11 @@ npx expo start                                           # Expo Go/emulador; par
 Builds para tiendas: `eas build -p android|ios` (requiere cuenta Expo/EAS, Apple Developer y Google Play).
 
 ## Estado de verificación
-- `tsc` sin errores en core, ui y ambas apps; **bundle Metro exportado** para Android e iOS de las dos apps; 3 pruebas de integración del cliente contra el backend (flujo conductor y flujo taller con acta, stock e inspección).
+- `tsc` sin errores en core, ui y ambas apps; **bundle Metro exportado** para Android e iOS de las tres apps; 5 pruebas de integración del cliente contra el backend (flujo conductor y flujo taller con acta, stock e inspección).
 - **No verificado en dispositivo ni emulador** (no hay Android SDK ni Xcode en el entorno de desarrollo): cámara, grabación de video, SecureStore, apertura de Wompi/DocuSign y navegación deben probarse en equipos reales antes de publicar.
 
 ## Pendientes (requieren cuentas, credenciales o decisiones)
-- Cuentas de Apple Developer y Google Play; identificadores `co.rentatoo.driver` / `co.rentatoo.service` son provisionales; íconos y splash (no hay arte).
+- Cuentas de Apple Developer y Google Play; identificadores `co.rentatoo.driver` / `co.rentatoo.service` / `co.rentatoo.manager` son provisionales; íconos y splash (no hay arte).
 - Notificaciones push (recordatorio de cuota/cita): requieren FCM/APNs y un endpoint de registro de dispositivos en el backend (no implementado).
 - Enlaces universales / deep links del portal (`portal.html?t=`) y lector de QR para el código de acceso (hoy se pega).
 - Solicitud y KYC del aspirante dentro de la app (hoy es la web `aplicar.html`; el conductor ya con contrato usa la app).

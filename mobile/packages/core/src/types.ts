@@ -49,3 +49,20 @@ export interface ActInput {
 }
 /** Archivo para subir: en React Native `{ uri, name, type }`; en Node/web un Blob. */
 export type UploadFile = Blob | { uri: string; name: string; type: string };
+
+export interface PaymentRow { reference: string; amount: number; status: string; method: string | null; txId: string | null; createdAt: string; updatedAt: string }
+export interface PaymentHistory { payments: PaymentRow[]; totals: { approved: number; count: number; pending: number }; receipts: string[] }
+export interface PaymentRefresh { status: string; checked: boolean }
+
+export type CollectionParty = 'conductor' | 'cobranza' | 'centro_servicio' | 'contabilidad' | 'gerencia' | 'juridico';
+export interface PortfolioRow { contractId: number; holder: string; plate: string; phone: string | null; overdue: number; overdueDays: number; stage: string; stageLabel: string;
+  buckets: Record<'al_dia' | 'd1_30' | 'd31_60' | 'd61_90' | 'd90_mas', number>; lastPayment: { date: string; amount: number } | null; pendingPayments: number; openActions: number; lastTelemetry: string | null }
+export interface Portfolio { asOf: string; kpis: { overdueTotal: number; driversInArrears: number; activeContracts: number; arrearsRate: number; collectionRate: number };
+  byStage: Record<string, { drivers: number; amount: number }>; rows: PortfolioRow[]; stages: { id: string; label: string; from: number; to: number | null }[] }
+export interface CollectionAction { id: number; contract_id: number; party: CollectionParty; type: string; note: string | null; status: 'abierta' | 'hecha' | 'cancelada'; due_date: string | null; created_by: string; created_at: string }
+export interface ManagerDriver {
+  contract: { id: number; start_date: string; weekly_payment: number; status: string; full_name: string; phone: string | null; email: string | null; plate: string; model: string };
+  delinquency: PortfolioRow | null; totals: Statement['totals']; weeksCovered: number;
+  payments: { reference: string; amount: number; status: string; method: string | null; createdAt: string }[];
+  suggested: { party: CollectionParty; label: string; actions: string[] }[]; actions: CollectionAction[]; telemetry: { ts: string; soc: number | null; odometer: number | null } | null }
+export interface ReconSummary { lastRun: { id: number; created_at: string; summary: Record<string, number> } | null; open: Record<string, number>; integrityOk: boolean; integrityFindings: number }
