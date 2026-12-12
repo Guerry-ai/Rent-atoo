@@ -1,4 +1,5 @@
 import { seedChart } from './accounting.js';
+import { extendSchema } from './schema-ext.js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -229,6 +230,7 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
         INSERT INTO users_new (${cols}) SELECT ${cols} FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT;`);
     } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys=ON'); }
   }
+  extendSchema(db);
   seedChart(db);
   seed(db);
   return db;

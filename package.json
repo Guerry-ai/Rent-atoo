@@ -6,7 +6,7 @@
   "main": "backend/src/server.js",
   "scripts": {
     "start": "node --no-warnings backend/src/server.js",
-    "test": "node --no-warnings --test backend/test/api.test.js"
+    "test": "node --no-warnings --test backend/test/api.test.js backend/test/growth.test.js"
   },
   "engines": {
     "node": ">=22.5"

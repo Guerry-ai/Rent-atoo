@@ -4,6 +4,7 @@ import { allow, auditor } from './auth.js';
 import { moveStock } from './parts.js';
 import { DRIVING_EVENTS } from '../predictive.js';
 import { decodeVin, fitmentForVin } from '../oem.js';
+import { evaluateReadings } from '../security.js';
 import { SCOPES, createApiKey, apiKeyAuth, integrationStatus, logEvent } from '../integrations.js';
 
 const isIso = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
@@ -26,7 +27,7 @@ export const OPENAPI = {
   },
 };
 
-export function publicApi({ db }) {
+export function publicApi({ db, cfg }) {
   const r = Router();
   r.use(limiter(600, 60e3));
   r.get('/openapi.json', (req, res) => res.json(OPENAPI));
@@ -40,7 +41,7 @@ export function publicApi({ db }) {
     // La ubicación solo se almacena con autorización firmada de telemetría antirrobo del conductor (unidades sin contrato: bien de la empresa).
     const ctr = db.prepare("SELECT c.application_id FROM contracts c WHERE c.unit_id=? AND c.status IN ('activo','en_mora','opcion_compra') ORDER BY c.id DESC").get(u.id);
     const locOk = !ctr || !!db.prepare("SELECT 1 FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").get(ctr.application_id);
-    const ins = db.prepare('INSERT OR IGNORE INTO telemetry (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults,events) VALUES (?,?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT OR IGNORE INTO telemetry (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults,events,soh) VALUES (?,?,?,?,?,?,?,?,?,?,?)'), accepted = [];
     let newest = null, maxKm = u.odometer;
     db.exec('BEGIN');
     try {
@@ -49,27 +50,28 @@ export function publicApi({ db }) {
         if (!isIso(x?.ts)) return bad1('ts inválido');
         const t = Date.parse(x.ts); if (t > now + 5 * 60e3 || t < now - 30 * 864e5) return bad1('ts fuera de rango (máx. 30 días atrás)');
         const odo = x.odometer == null ? null : Number.isInteger(x.odometer) && x.odometer >= 0 && x.odometer < 5e6 ? x.odometer : undefined;
-        let lat = num(x.lat, -90, 90), lng = num(x.lng, -180, 180); const soc = num(x.soc, 0, 100), sp = num(x.speed, 0, 300);
-        if ([odo, soc, lat, lng, sp].includes(undefined)) return bad1('valor fuera de rango');
+        let lat = num(x.lat, -90, 90), lng = num(x.lng, -180, 180); const soc = num(x.soc, 0, 100), sp = num(x.speed, 0, 300), soh = num(x.soh, 0, 100);
+        if ([odo, soc, lat, lng, sp, soh].includes(undefined)) return bad1('valor fuera de rango');
         if (x.events != null && (!Array.isArray(x.events) || x.events.length > 20 || x.events.some((e) => !DRIVING_EVENTS.includes(e)))) return bad1(`events inválido (${DRIVING_EVENTS.join(', ')})`);
         if ((lat == null) !== (lng == null)) return bad1('lat y lng van juntos');
         if (x.faults != null && (!Array.isArray(x.faults) || x.faults.length > 20 || x.faults.some((f) => typeof f !== 'string' || f.length > 30))) return bad1('faults inválido');
         if (!locOk && lat != null) { lat = null; lng = null; out.locationDropped++; }
         const ts = new Date(t).toISOString();
-        const r1 = ins.run(u.id, ts, odo, soc, lat, lng, sp, x.charging == null ? null : x.charging ? 1 : 0, x.faults?.length ? JSON.stringify(x.faults) : null, x.events?.length ? JSON.stringify(x.events) : null);
+        const r1 = ins.run(u.id, ts, odo, soc, lat, lng, sp, x.charging == null ? null : x.charging ? 1 : 0, x.faults?.length ? JSON.stringify(x.faults) : null, x.events?.length ? JSON.stringify(x.events) : null, soh);
         if (!r1.changes) { out.duplicates++; return; }
-        out.accepted++; if (odo != null) maxKm = Math.max(maxKm, odo);
-        if (!newest || ts > newest.ts) newest = { ts, odo, soc, lat, lng, sp, ch: x.charging == null ? null : x.charging ? 1 : 0, faults: x.faults?.length ? JSON.stringify(x.faults) : null };
+        out.accepted++; accepted.push({ ts, lat, lng, speed: sp }); if (odo != null) maxKm = Math.max(maxKm, odo);
+        if (!newest || ts > newest.ts) newest = { ts, odo, soc, lat, lng, sp, soh, ch: x.charging == null ? null : x.charging ? 1 : 0, faults: x.faults?.length ? JSON.stringify(x.faults) : null };
       });
       if (newest) {
         const cur = db.prepare('SELECT ts FROM telemetry_last WHERE unit_id=?').get(u.id);
-        if (!cur || newest.ts > cur.ts) db.prepare(`INSERT INTO telemetry_last (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults) VALUES (?,?,?,?,?,?,?,?,?)
-          ON CONFLICT(unit_id) DO UPDATE SET ts=excluded.ts, odometer=COALESCE(excluded.odometer, odometer), soc=excluded.soc, lat=excluded.lat, lng=excluded.lng, speed=excluded.speed, charging=excluded.charging, faults=excluded.faults`)
-          .run(u.id, newest.ts, newest.odo, newest.soc, newest.lat, newest.lng, newest.sp, newest.ch, newest.faults);
+        if (!cur || newest.ts > cur.ts) db.prepare(`INSERT INTO telemetry_last (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults,soh) VALUES (?,?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(unit_id) DO UPDATE SET ts=excluded.ts, odometer=COALESCE(excluded.odometer, odometer), soc=excluded.soc, lat=excluded.lat, lng=excluded.lng, speed=excluded.speed, charging=excluded.charging, faults=excluded.faults, soh=COALESCE(excluded.soh, soh)`)
+          .run(u.id, newest.ts, newest.odo, newest.soc, newest.lat, newest.lng, newest.sp, newest.ch, newest.faults, newest.soh);
       }
       if (maxKm > u.odometer) db.prepare('UPDATE units SET odometer=? WHERE id=?').run(maxKm, u.id); // el odómetro nunca retrocede
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
+    if (accepted.length) evaluateReadings(db, cfg, u, accepted);
     logEvent(db, { provider: 'telemetry', direction: 'in', kind: 'lecturas', status: out.rejected.length && !out.accepted ? 'error' : 'ok', ref: vin, detail: `${out.accepted} aceptadas, ${out.duplicates} duplicadas, ${out.rejected.length} rechazadas` });
     res.json(out);
   }));

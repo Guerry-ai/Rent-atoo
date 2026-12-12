@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import { bad, sha256, safeEq } from './lib.js';
 
-export const SCOPES = ['telemetry', 'marketplace', 'checks', 'read'];
+export const SCOPES = ['telemetry', 'marketplace', 'checks', 'read', 'income'];
 
 export function logEvent(db, { provider, direction, kind, status = 'ok', ref = null, detail = null }) {
   db.prepare('INSERT INTO integration_events (provider,direction,kind,status,ref,detail) VALUES (?,?,?,?,?,?)').run(provider, direction, kind, status, ref, detail ? String(detail).slice(0, 500) : null);
@@ -36,6 +36,14 @@ export const mapWompiStatus = (s) => WOMPI_MAP[String(s).toUpperCase()] ?? null;
 export function makeWompiClient(cfg, db) {
   const w = cfg.wompi;
   if (!w.publicKey) return null;
+  const post = async (pathName, body, kind, ref = null) => {
+    if (!w.privateKey) throw Object.assign(new Error('Falta WOMPI_PRIVATE_KEY'), { status: 503 });
+    let res;
+    try { res = await fetch(`${w.apiUrl}${pathName}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${w.privateKey}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) }); }
+    catch { logEvent(db, { provider: 'wompi', direction: 'out', kind, status: 'error', ref, detail: 'sin conexión' }); throw Object.assign(new Error('No se pudo contactar a Wompi'), { status: 502 }); }
+    if (!res.ok) { logEvent(db, { provider: 'wompi', direction: 'out', kind, status: 'error', ref, detail: `HTTP ${res.status}` }); throw Object.assign(new Error(`Wompi rechazó la solicitud (HTTP ${res.status})`), { status: 502 }); }
+    logEvent(db, { provider: 'wompi', direction: 'out', kind, ref }); return res.json();
+  };
   return {
     async byReference(reference) {
       let res;
@@ -45,6 +53,18 @@ export function makeWompiClient(cfg, db) {
       const j = await res.json(); const list = Array.isArray(j.data) ? j.data : j.data ? [j.data] : [];
       logEvent(db, { provider: 'wompi', direction: 'out', kind: 'consulta_transaccion', ref: reference, detail: `${list.length} transacciones` });
       return list.filter((t) => t.reference === reference);
+    },
+    // Recaudo recurrente (contrato basado en la API de Wompi: fuentes de pago y transacciones con payment_source_id; verificar contra el ambiente real).
+    async createSource({ cardToken, acceptanceToken, email }) {
+      const j = await post('/payment_sources', { type: 'CARD', token: cardToken, customer_email: email, acceptance_token: acceptanceToken }, 'crear_fuente_pago');
+      if (!j.data?.id) throw Object.assign(new Error('Wompi no devolvió la fuente de pago'), { status: 502 });
+      return { id: String(j.data.id), status: j.data.status ?? null, label: j.data.public_data?.last_four ? `····${j.data.public_data.last_four}` : null };
+    },
+    async charge({ reference, amount, email, sourceId }) {
+      const cents = amount * 100, signature = crypto.createHash('sha256').update(`${reference}${cents}${cfg.currency}${w.integritySecret}`).digest('hex');
+      const j = await post('/transactions', { amount_in_cents: cents, currency: cfg.currency, customer_email: email, reference, payment_source_id: Number(sourceId) || sourceId,
+        recurrent: true, signature }, 'cobro_recurrente', reference);
+      return j.data;
     },
   };
 }

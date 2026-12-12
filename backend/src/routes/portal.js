@@ -9,6 +9,7 @@ import { portalKbRoutes } from './kb.js';
 import { logEvent, mapWompiStatus } from '../integrations.js';
 import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
 import { buildContractPdf } from '../contract-pdf.js';
+import { growthPortalRoutes } from './growth.js';
 import { drivingScore, kmPerDay, predictServices, hasConsent } from '../predictive.js';
 
 // Programación anual de mantenimiento a partir del plan y la fecha de inicio del contrato.
@@ -49,6 +50,7 @@ export function portalRoutes(ctx) {
 
   r.use(portalPartsRoutes(ctx));
   r.use(portalKbRoutes(ctx));
+  r.use(growthPortalRoutes(ctx));
 
   // ---- Contrato: descarga para revisión y firma con DocuSign ----
   r.get('/contract', wrap((req, res) => {

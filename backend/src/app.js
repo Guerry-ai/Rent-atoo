@@ -24,6 +24,15 @@ import { oemRoutes } from './routes/oem.js';
 import { publicApi, integrationAdminRoutes } from './routes/integrations.js';
 import { makeWompiClient, makeChecksProvider, makeMarketplace } from './integrations.js';
 import { makeLlm } from './llm.js';
+import { makeMetrics, opsRoutes, backupDb, validateConfig } from './ops.js';
+import { makeWhatsapp, makePush, generate as genNotif, dispatch as dispatchNotif } from './notify.js';
+import { makeBiometric } from './decision.js';
+import { runAutopay } from './autopay.js';
+import { scoreAll, sohAlerts } from './risk.js';
+import { signalLossCheck } from './security.js';
+import { awardPoints } from './services.js';
+import { closeLots } from './auction.js';
+import { growthAdminRoutes, growthPortalRoutes, growthPublicRoutes } from './routes/growth.js';
 import { docusignWebhook } from './signing.js';
 import { buildContractPdf } from './contract-pdf.js';
 
@@ -41,6 +50,12 @@ export function loadConfig(o = {}) {
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]',
       repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' },
+    whatsapp: { token: e.WHATSAPP_TOKEN, phoneId: e.WHATSAPP_PHONE_ID, apiUrl: e.WHATSAPP_API_URL || 'https://graph.facebook.com/v20.0', ...o.whatsapp },
+    push: { enabled: e.PUSH_ENABLED === '1', apiUrl: e.PUSH_API_URL || 'https://exp.host/--/api/v2/push/send', ...o.push },
+    decision: { autoApprove: e.AUTO_APPROVE === '1', ...o.decision },
+    economics: { unitCostRatio: Number(e.UNIT_COST_RATIO) || 0.85, maintReservePerKm: Number(e.MAINT_RESERVE_PER_KM) || 0, residual: {}, ...o.economics },
+    security: { zoneKm: Number(e.SECURITY_ZONE_KM) || 80, ...o.security },
+    backupDir: e.BACKUP_DIR || 'data/backups', backupKeep: Number(e.BACKUP_KEEP) || 14,
     checks: { url: e.CHECKS_API_URL, apiKey: e.CHECKS_API_KEY, ...o.checks },
     marketplace: { url: e.MARKETPLACE_API_URL, apiKey: e.MARKETPLACE_API_KEY, ...o.marketplace },
     accounting: { vatRate: Number(e.ACCOUNTING_VAT_RATE) || 0, ...o.accounting },
@@ -56,12 +71,14 @@ export function createApp(db, opts = {}) {
   if (!cfg.fileKey && process.env.NODE_ENV === 'production') throw new Error('FILE_ENC_KEY es obligatorio en producción (cifrado de archivos en reposo)');
   if (!cfg.fileKey) console.warn('ADVERTENCIA: FILE_ENC_KEY no definido; los archivos se guardan SIN cifrar.');
   const app = express();
+  const metrics = makeMetrics();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
     next();
   });
+  opsRoutes(app, { db, cfg, metrics });
   app.use('/api/webhooks/docusign', express.raw({ type: () => true, limit: '2mb' }));
   app.use('/api/v1', express.json({ limit: '1mb' })); // lotes de telemetría
   app.use(express.json({ limit: '100kb' }));
@@ -120,9 +137,19 @@ export function createApp(db, opts = {}) {
       terms: { price: v.price, weeklyRent: v.weekly_rent, weeks: v.rent_weeks, discountPct: v.discount_pct, ea: v.purchase_ea } }), `modelo-contrato-${v.slug}.pdf`);
   }));
   ctx.sendPdf = sendPdf;
+  ctx.whatsapp = makeWhatsapp(cfg, db); ctx.push = makePush(cfg, db); ctx.biometric = makeBiometric(cfg, db, fileUrl); ctx.metrics = metrics;
+  // Jobs periódicos (los ejecuta server.js con bloqueo; también se pueden lanzar a mano desde el panel)
+  ctx.jobs = {
+    contabilidad: () => app.locals.runAccounting(), retencion: () => app.locals.runRetention(),
+    autopago: () => runAutopay(ctx), notificaciones: async () => ({ generadas: genNotif(db), envio: await dispatchNotif(ctx) }),
+    riesgo: () => ({ ...scoreAll(db, new Date().toISOString().slice(0, 10)) }), antirrobo: () => ({ sinSenal: signalLossCheck(db), sohBajo: sohAlerts(db) }),
+    puntos: () => ({ otorgados: awardPoints(db) }), subastas: () => ({ cerradas: closeLots(db) }), respaldo: () => backupDb(db, cfg.backupDir, { keep: cfg.backupKeep }),
+  };
+  app.locals.jobs = ctx.jobs; app.locals.cfg = cfg;
   app.use('/api', applicantRoutes(ctx));
   app.use('/api/webhooks/docusign', docusignWebhook(ctx));
   app.use('/api/webhooks', webhookRoute(ctx));
+  app.use('/api/v1', growthPublicRoutes(ctx));
   app.use('/api/v1', publicApi(ctx));
   app.use('/api/portal', portalRoutes(ctx));
   app.use('/api/auth', authRoutes(ctx));
@@ -137,6 +164,7 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', integrationAdminRoutes(ctx));
   app.use('/api/admin', predictiveRoutes(ctx));
   app.use('/api/admin', oemRoutes(ctx));
+  app.use('/api/admin', growthAdminRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

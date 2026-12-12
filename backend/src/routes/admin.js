@@ -3,6 +3,7 @@ import { bad, wrap, sha256, newToken } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { eraseApplication, runRetention } from '../retention.js';
 import { createCharges, today, addDays, statement } from '../finance.js';
+import { evaluateApplication } from '../decision.js';
 import { purchaseSchedule, PURCHASE_TERMS } from '../calc.js';
 
 const APP_STATUS = ['en_revision', 'aprobada', 'rechazada'];
@@ -14,7 +15,8 @@ export const OFFICIAL = {
   simit: 'https://www.fcm.org.co/simit/',
 };
 
-export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
+export function adminRoutes(ctx) {
+  const { db, cfg, fileUrl, provider, removeFile } = ctx;
   const r = Router(), audit = auditor(db), AN = allow('analista');
   r.get('/applications', AN, wrap((req, res) => res.json(db.prepare(
     `SELECT a.id,a.status,a.full_name,a.doc_number,a.phone,a.weeks,a.weekly_payment,a.down_payment,a.created_at,a.submitted_at,v.model vehicle,
@@ -46,6 +48,7 @@ export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
       if (p) { db.prepare("UPDATE checks SET status=?,notes=?,report_ref=?,checked_by='proveedor',checked_at=datetime('now') WHERE id=?").run(p.status, p.notes ?? null, p.reportRef ?? null, c.id); out.push({ type: c.type, status: p.status }); }
       else out.push({ type: c.type, status: 'pendiente', note: 'Sin proveedor configurado: verificación manual' });
     }
+    await evaluateApplication(ctx, a.id).catch((e) => console.error('decisión automática:', e.message));
     res.json(out);
   }));
 
