@@ -26,7 +26,7 @@ export interface Act {
 export type Coverage = 'garantia' | 'mantenimiento' | 'cliente';
 export type Availability = 'disponible' | 'bajo' | 'agotado' | 'sin_registro';
 export interface DriverPart {
-  sku: string; name: string; category: 'garantia' | 'mantenimiento'; system: string; description: string | null;
+  sku: string; oem: string | null; name: string; category: 'garantia' | 'mantenimiento'; system: string; description: string | null;
   warranty: { until: string; km: number | null; inWarranty: boolean } | null; planServices: string[];
   availability: { center: string; city: string; status: Availability }[];
 }

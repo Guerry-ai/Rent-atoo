@@ -101,6 +101,13 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
     CREATE TABLE IF NOT EXISTS part_movements (
       id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL REFERENCES parts(id), center_id INTEGER NOT NULL REFERENCES service_centers(id),
       delta INTEGER NOT NULL, reason TEXT NOT NULL, ref TEXT, note TEXT, user_email TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    -- Número OEM de cada repuesto por vehículo (y opcionalmente por rango de año modelo del VIN); se carga desde el catálogo del fabricante/mayorista
+    CREATE TABLE IF NOT EXISTS part_oem (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL REFERENCES parts(id), vehicle_id INTEGER NOT NULL REFERENCES vehicles(id),
+      oem TEXT NOT NULL, brand TEXT, alternates TEXT, year_from INTEGER, year_to INTEGER, verified INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'manual',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE INDEX IF NOT EXISTS part_oem_pv ON part_oem(part_id, vehicle_id);
+    CREATE INDEX IF NOT EXISTS part_oem_code ON part_oem(oem);
     CREATE TABLE IF NOT EXISTS plan_parts (
       plan_id INTEGER NOT NULL REFERENCES maintenance_plan(id), part_id INTEGER NOT NULL REFERENCES parts(id), qty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (plan_id, part_id));
 
@@ -202,7 +209,7 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
   addCol('consents', 'envelope_id', 'TEXT');
   addCol('telemetry', 'events', 'TEXT');
-  for (const [c, d] of [['unit_id', 'INTEGER'], ['vin', 'TEXT'], ['delivery_mode', "TEXT NOT NULL DEFAULT 'centro'"], ['delivery_address', 'TEXT'], ['delivery_contact', 'TEXT'], ['needed_by', 'TEXT'], ['forecast_key', 'TEXT'], ['eta', 'TEXT']]) addCol('part_orders', c, d);
+  for (const [c, d] of [['unit_id', 'INTEGER'], ['vin', 'TEXT'], ['delivery_mode', "TEXT NOT NULL DEFAULT 'centro'"], ['delivery_address', 'TEXT'], ['delivery_contact', 'TEXT'], ['needed_by', 'TEXT'], ['forecast_key', 'TEXT'], ['eta', 'TEXT'], ['oem', 'TEXT']]) addCol('part_orders', c, d);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS part_orders_fk ON part_orders(forecast_key) WHERE forecast_key IS NOT NULL');
   addCol('users', 'center_id', 'INTEGER');
   addCol('handover_acts', 'parts', "TEXT NOT NULL DEFAULT '[]'");

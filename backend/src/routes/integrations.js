@@ -3,6 +3,7 @@ import { bad, wrap, limiter } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { moveStock } from './parts.js';
 import { DRIVING_EVENTS } from '../predictive.js';
+import { decodeVin, fitmentForVin } from '../oem.js';
 import { SCOPES, createApiKey, apiKeyAuth, integrationStatus, logEvent } from '../integrations.js';
 
 const isIso = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
@@ -83,6 +84,14 @@ export function publicApi({ db }) {
     if (b.eta) db.prepare('UPDATE part_orders SET eta=? WHERE id=?').run(b.eta, o.id);
     db.prepare("UPDATE part_orders SET status=?, external_ref=COALESCE(?,external_ref), unit_cost=COALESCE(?,unit_cost), updated_at=datetime('now') WHERE id=?").run(b.status, b.externalRef ? String(b.externalRef).slice(0, 80) : null, b.unitCost ?? null, o.id);
     logEvent(db, { provider: 'marketplace', direction: 'in', kind: 'estado_pedido', ref: String(o.id), detail: b.status }); res.json({ ok: true });
+  }));
+
+  // El marketplace consulta los repuestos y números OEM compatibles con un VIN de la flota (sin datos del propietario).
+  r.get('/vin/:vin/parts', apiKeyAuth(db, 'marketplace'), wrap((req, res) => {
+    const dec = decodeVin(req.params.vin); if (!dec.valid) throw bad(dec.reason);
+    const f = fitmentForVin(db, dec.vin); if (!f.unit) throw bad('VIN no registrado', 404);
+    logEvent(db, { provider: 'marketplace', direction: 'in', kind: 'consulta_vin', ref: dec.vin, detail: `${f.coverage.withOem}/${f.coverage.total} con OEM` });
+    res.json({ vin: f.vin, modelYear: dec.modelYear, checkDigit: dec.checkDigit, vehicle: { brand: f.unit.brand, model: f.unit.model }, parts: f.parts.filter((p) => p.oem).map(({ oem, alternates, sku, name, system, verified }) => ({ oem, alternates, sku, name, system, verified })) });
   }));
 
   r.post('/checks/callback', apiKeyAuth(db, 'checks'), wrap((req, res) => {

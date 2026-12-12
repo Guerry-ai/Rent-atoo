@@ -1,6 +1,7 @@
 // Analítica predictiva: indicador de conducción, mantenimiento predictivo y reposición de repuestos justo a tiempo.
 // Es un modelo heurístico y explicable (no aprendizaje automático): los umbrales y pesos son referenciales y deben calibrarse con datos reales.
 import { maintenanceSchedule } from './routes/portal.js';
+import { oemFor } from './oem.js';
 
 export const DRIVING_EVENTS = ['frenada_brusca', 'aceleracion_brusca', 'curva_brusca', 'exceso_velocidad'];
 const WEIGHT = { frenada_brusca: 3, aceleracion_brusca: 3, curva_brusca: 2, exceso_velocidad: 5 };
@@ -78,11 +79,11 @@ export function deliveryTarget(db, contractId, mode, centerId) {
 const OPEN = "('solicitada','confirmada','enviada')";
 // Pronóstico de repuestos: servicios que vencen en el horizonte, repuestos del plan compatibles con el vehículo (VIN), existencias e inbound.
 export async function forecastParts(db, { horizon = 30, mode = 'taller_aliado', marketplace = null, defaultLead = 5, today = new Date().toISOString().slice(0, 10), centerFilter = null } = {}) {
-  const lead = new Map(), leadOf = async (sku) => {
-    if (lead.has(sku)) return lead.get(sku);
+  const lead = new Map(), leadOf = async (sku, oem) => {
+    const lk = oem || sku; if (lead.has(lk)) return lead.get(lk);
     let v = defaultLead;
-    if (marketplace) { try { const o = (await marketplace.search(sku)).filter((x) => x.sku === sku && Number.isFinite(x.leadDays)); if (o.length) v = Math.min(...o.map((x) => x.leadDays)); } catch { /* usa el plazo por defecto */ } }
-    lead.set(sku, v); return v;
+    if (marketplace) { try { const o = (await marketplace.search(oem || sku)).filter((x) => (oem ? x.oem === oem : x.sku === sku) && Number.isFinite(x.leadDays)); if (o.length) v = Math.min(...o.map((x) => x.leadDays)); } catch { /* usa el plazo por defecto */ } }
+    lead.set(lk, v); return v;
   };
   const reserved = new Map(), out = [];
   const contracts = db.prepare("SELECT c.*, u.vin, u.plate, u.id uid, u.odometer, u.vehicle_id FROM contracts c JOIN units u ON u.id=c.unit_id WHERE c.status IN ('activo','en_mora') ORDER BY c.id").all();
@@ -101,8 +102,8 @@ export async function forecastParts(db, { horizon = 30, mode = 'taller_aliado', 
         const rk = `${p.id}:${ctr}`, taken = reserved.get(rk) || 0, avail = Math.max(0, stock + inbound - taken);
         const ordered = db.prepare('SELECT id,status FROM part_orders WHERE forecast_key=?').get(key);
         const covered = Math.min(avail, p.qty); reserved.set(rk, taken + covered);
-        const shortfall = ordered ? 0 : p.qty - covered, leadDays = await leadOf(p.sku);
-        out.push({ key, contractId: c.id, vin: c.vin, plate: c.plate, service: sv.name, dueDate: sv.dueDate, dueBy: sv.dueBy, partId: p.id, sku: p.sku, part: p.name, qty: p.qty, stock, inbound, shortfall,
+        const o = oemFor(db, c.vin, p.id), shortfall = ordered ? 0 : p.qty - covered, leadDays = await leadOf(p.sku, o?.oem);
+        out.push({ key, contractId: c.id, vin: c.vin, plate: c.plate, service: sv.name, dueDate: sv.dueDate, dueBy: sv.dueBy, partId: p.id, sku: p.sku, oem: o?.oem ?? null, oemVerified: o?.verified ?? false, orderable: !!o, part: p.name, qty: p.qty, stock, inbound, shortfall,
           orderBy: addDays(sv.dueDate, -(leadDays + 2)), leadDays, delivery: dest, centerId: ctr ?? null, order: ordered ?? null, confidence: sv.confidence });
       }
     }

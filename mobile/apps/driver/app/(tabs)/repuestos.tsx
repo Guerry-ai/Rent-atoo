@@ -19,7 +19,7 @@ export default function Repuestos() {
         {list.length === 0 && <T muted>Sin resultados.</T>}
         {list.map((p) => (
           <Card key={p.sku}>
-            <T bold>{p.name}</T><T muted>{p.sku} · {p.system} · {p.category === 'garantia' ? 'Garantía' : 'Mantenimiento'}</T>
+            <T bold>{p.name}</T><T muted>{p.oem ? `OEM ${p.oem}` : p.sku} · {p.system} · {p.category === 'garantia' ? 'Garantía' : 'Mantenimiento'}</T>
             {p.warranty && <><Pill text={p.warranty.inWarranty ? 'Garantía vigente' : 'Garantía vencida'} kind={p.warranty.inWarranty ? 'ok' : 'bad'} /><T muted>Hasta {dateEs(p.warranty.until)}{p.warranty.km ? ` o ${p.warranty.km.toLocaleString('es-CO')} km` : ''}</T></>}
             {p.planServices.length > 0 && <T muted>Se usa en: {p.planServices.join(', ')}</T>}
             {p.availability.map((a) => <T key={a.center} muted>{a.center} ({a.city}): {AVAILABILITY_LABEL[a.status]}</T>)}

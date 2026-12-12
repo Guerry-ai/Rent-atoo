@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { bad, wrap } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { today } from '../finance.js';
+import { oemFor } from '../oem.js';
 
 const CATS = ['mantenimiento', 'garantia'];
 const READ = allow('servicio', 'analista'), WRITE = allow('servicio');
@@ -160,13 +161,13 @@ export function partsRoutes({ db }) {
 export function portalPartsRoutes({ db }) {
   const r = Router();
   r.get('/parts', wrap((req, res) => {
-    const c = db.prepare('SELECT c.start_date, u.vehicle_id, u.odometer FROM contracts c JOIN units u ON u.id=c.unit_id WHERE c.id=?').get(req.contract.id);
+    const c = db.prepare('SELECT c.start_date, u.vehicle_id, u.odometer, u.vin FROM contracts c JOIN units u ON u.id=c.unit_id WHERE c.id=?').get(req.contract.id);
     const centers = db.prepare('SELECT id,name,city FROM service_centers WHERE active=1 ORDER BY name').all();
     const parts = db.prepare('SELECT p.* FROM parts p JOIN part_vehicles pv ON pv.part_id=p.id WHERE pv.vehicle_id=? AND p.active=1 ORDER BY p.category, p.system, p.name').all(c.vehicle_id);
     const stock = new Map(db.prepare('SELECT part_id,center_id,qty,min_qty FROM part_stock').all().map((s) => [`${s.part_id}:${s.center_id}`, s]));
     const plans = db.prepare('SELECT pp.part_id, mp.name FROM plan_parts pp JOIN maintenance_plan mp ON mp.id=pp.plan_id').all();
     res.json({ odometer: c.odometer, parts: parts.map((p) => ({
-      sku: p.sku, name: p.name, category: p.category, system: p.system, description: p.description,
+      sku: p.sku, oem: oemFor(db, c.vin, p.id)?.oem ?? null, name: p.name, category: p.category, system: p.system, description: p.description,
       warranty: warrantyFor(p, c, c.odometer), planServices: plans.filter((x) => x.part_id === p.id).map((x) => x.name),
       availability: centers.map((ce) => { const s = stock.get(`${p.id}:${ce.id}`); return { center: ce.name, city: ce.city, status: s ? stockStatus(s.qty, s.min_qty) : 'sin_registro' }; }) })) });
   }));

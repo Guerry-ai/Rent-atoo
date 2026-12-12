@@ -78,6 +78,13 @@ Configuración (JWT Grant): `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOC
 - Sin 2FA para el personal; sin HTTPS propio (usar proxy/TLS).
 - Precios del plan comercial en `backend/src/db.js` son los acordados; especificaciones y mantenimiento son referenciales.
 
+## Número OEM por VIN
+- El VIN (`units.vin`) identifica el modelo y, con la posición 10, el **año modelo** (2010–2039); el dígito de control (posición 9) se verifica y se informa (`ok`/`no_coincide`) sin bloquear, porque solo es obligatorio en Norteamérica.
+- Cada repuesto tiene su **número OEM por vehículo** (`part_oem`), con alternos/cruces y, si hace falta, una **variante por rango de año modelo** (la fila del año gana sobre la genérica). Se cargan por alta manual (`PUT /api/admin/parts/:id/oem`) o CSV (`POST /api/admin/oem/import`: `sku;vehiculo;oem;marca;alternos;anio_desde;anio_hasta;verificado`), con trazabilidad en la bitácora.
+- Consulta por VIN: `GET /api/admin/vin/:vin` (staff) y `GET /api/v1/vin/:vin/parts` (alcance `marketplace`; devuelve solo OEM, alternos, SKU, nombre y sistema; sin placa ni propietario).
+- **Sin OEM no hay pedido:** el pronóstico marca `orderable:false`, los pedidos manuales devuelven 422 y los automáticos los omiten (`skipped`). Los pedidos al marketplace llevan `vin` e `items[{oem, alternates, sku, qty}]`; si el marketplace responde con otro OEM, el pedido queda en `error`. El pedido guarda el OEM usado.
+- **Pendiente crítico:** el sistema NO trae números OEM de fábrica. Hay que cargarlos desde el catálogo oficial de Dongfeng/Aeolus (o el mayorista/TecDoc) para los 3 modelos y marcar `verificado` tras validarlos con VIN reales (artefacto «market place Atoo»: sandbox de VIN y meta de ≤ 1 % de devoluciones por compatibilidad). Los SKU internos del seed no son OEM.
+
 ## Analítica predictiva: notas
 - Telemetría admite `events` por lectura (`frenada_brusca`, `aceleracion_brusca`, `curva_brusca`, `exceso_velocidad`) que el dispositivo/gateway debe generar; el indicador usa eventos por 100 km (pesos y umbrales referenciales en `backend/src/predictive.js`) y requiere ≥ 30 km en 30 días. No usa la ubicación.
 - Contrato del marketplace: el pedido incluye `vin`, `items`, `neededBy` y `shipTo {mode, address, city, contact}`; el proveedor informa `confirmada|enviada|cancelada` y `eta` en `/api/v1/marketplace/orders/:id/status`. Lo entregado a domicilio lo confirma el conductor (no entra al stock del centro).

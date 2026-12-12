@@ -602,7 +602,7 @@ const mock = { wompi: [], mkt: [], checks: [], wompiTx: new Map(), checkMode: 's
 const mockSrv = http.createServer((req, res) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => {
   const body = ch.length ? JSON.parse(Buffer.concat(ch).toString()) : null, u = new URL(req.url, 'http://x'), send = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (u.pathname === '/v1/transactions') { mock.wompi.push({ auth: req.headers.authorization, ref: u.searchParams.get('reference') }); const t = mock.wompiTx.get(u.searchParams.get('reference')); return send({ data: t ? [t] : [] }); }
-  if (u.pathname === '/mkt/parts/search') return send([{ sku: 'RA-PAST-DEL-01', name: 'Pastillas', price: 200000, currency: 'COP', leadDays: 3, supplier: 'ProveedorX', stock: 10 }]);
+  if (u.pathname === '/mkt/parts/search') return send([{ sku: 'RA-PAST-DEL-01', oem: u.searchParams.get('q'), name: 'Pastillas', price: 200000, currency: 'COP', leadDays: 3, supplier: 'ProveedorX', stock: 10 }]);
   if (u.pathname === '/mkt/orders') { mock.mkt.push({ auth: req.headers.authorization, body }); return send({ orderId: 'EXT-' + body.externalRef, status: 'confirmada' }); }
   if (u.pathname === '/chk/verify') { mock.checks.push({ auth: req.headers.authorization, body }); return send(mock.checkMode === 'pendiente' ? { status: 'pendiente', reportRef: 'P1' } : { status: mock.checkMode, notes: 'ok', reportRef: 'R-1' }); }
   send({ error: 'nf' }, 404);
@@ -831,11 +831,21 @@ test('analítica predictiva: indicador de conducción, mantenimiento por km y pe
   const it = mine.find((x) => x.shortfall > 0) || mine[0]; assert.ok(it.orderBy < it.dueDate); assert.ok(it.leadDays >= 1);
   assert.ok(db.prepare('SELECT 1 FROM part_vehicles WHERE part_id=? AND vehicle_id=1').get(it.partId));
 
+  // sin número OEM para el vehículo no se puede pedir (ni en automático)
+  assert.ok(mine.every((x) => x.oem === null && x.orderable === false));
+  const unmapped = await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: it.qty, mode: 'domicilio', forecastKey: it.key }, sv);
+  assert.equal(unmapped.s, 422); assert.match(unmapped.b.error, /OEM/);
+  const drySkip = (await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30, dryRun: true }, G)).b; assert.equal(drySkip.count, 0); assert.ok(drySkip.skipped.length > 0);
+  // se carga el OEM del fabricante para el vehículo (genérico) y se confirma con el VIN
+  const { upsertOem } = await import('../src/oem.js');
+  const dist = [...new Set(mine.map((x) => x.partId))]; dist.slice(0, 2).forEach((pid, k) => upsertOem(db, { partId: pid, vehicleId: 1, oem: `TST-OEM-${pid}`, brand: 'Dongfeng', alternates: k ? [] : ['ALT-1'], verified: true }));
+  const fc2 = (await call2('GET', '/api/admin/predictive/forecast?horizon=180&mode=taller_aliado', null, G)).b.items.filter((x) => x.contractId === cid);
+  assert.ok(fc2.find((x) => x.partId === it.partId).orderable); assert.equal(fc2.find((x) => x.partId === it.partId).oem, `TST-OEM-${it.partId}`);
   // pedido por VIN a domicilio: llega al marketplace con dirección del domicilio y contacto
   const before = mock.mkt.length;
   const o1 = await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: it.qty, mode: 'domicilio', neededBy: it.dueDate, forecastKey: it.key }, sv);
   assert.equal(o1.s, 201); assert.equal(o1.b.status, 'confirmada'); assert.equal(mock.mkt.length, before + 1);
-  const sent = mock.mkt.at(-1).body; assert.equal(sent.vin, '9BWZZZ377VT004251'); assert.equal(sent.shipTo.mode, 'domicilio'); assert.match(sent.shipTo.address, /Cra 9 # 80-15/); assert.equal(sent.shipTo.contact.phone, '3001112233');
+  const sent = mock.mkt.at(-1).body; assert.equal(sent.vin, '9BWZZZ377VT004251'); assert.equal(sent.items[0].oem, `TST-OEM-${it.partId}`); assert.equal(sent.shipTo.mode, 'domicilio'); assert.match(sent.shipTo.address, /Cra 9 # 80-15/); assert.equal(sent.shipTo.contact.phone, '3001112233');
   assert.equal((await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: 1, mode: 'domicilio', forecastKey: it.key }, sv)).s, 409); // el pronóstico ya está cubierto
   assert.equal((await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: 1, mode: 'otro' }, sv)).s, 400);
   const inc = (await call2('GET', '/api/portal/driving', null, PT)).b.partsOnTheWay; assert.equal(inc.length, 1); assert.equal(inc[0].deliveryMode, 'domicilio');
@@ -851,7 +861,60 @@ test('analítica predictiva: indicador de conducción, mantenimiento por km y pe
   const dry = (await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30, dryRun: true }, G)).b; assert.equal(dry.dryRun, true);
   assert.equal((await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180 }, sv)).s, 403);
   const au = (await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30 }, G)).b; assert.equal(au.failed.length, 0); assert.equal(au.created.length, dry.count);
-  assert.ok(au.created.every((x) => x.vin));
+  assert.ok(au.created.every((x) => x.vin && x.oem)); assert.ok(Array.isArray(au.skipped));
   assert.equal((await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30, dryRun: true }, G)).b.count, 0);
   assert.ok(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='pedidos_predictivos_auto'").get().n >= 1);
+});
+
+test('número OEM por VIN: decodificación, variante por año modelo, importación CSV y consulta del marketplace', async () => {
+  const { decodeVin, oemFor } = await import('../src/oem.js');
+  const sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, G = { authorization: 'Bearer ' + (await login('ger@ra.co')) };
+  // decodificación local
+  const d = decodeVin('1HGBH41JXMN109186'); assert.equal(d.valid, true); assert.equal(d.wmi, '1HG'); assert.equal(d.modelYear, 2021); assert.equal(d.checkDigit, 'ok');
+  assert.equal(decodeVin('1HGBH41JXMN109187').checkDigit, 'no_coincide');
+  assert.equal(decodeVin('9BWZZZ377ST004251').modelYear, 2025); assert.equal(decodeVin('9BWZZZ377TT004253').modelYear, 2026);
+  assert.equal(decodeVin('ABC').valid, false); assert.equal(decodeVin('1HGBH41JXMN10918O').valid, false);
+
+  // roles y validación del alta manual
+  const part = db.prepare("SELECT p.id, p.sku FROM parts p JOIN part_vehicles pv ON pv.part_id=p.id WHERE pv.vehicle_id=1 AND p.active=1 ORDER BY p.id LIMIT 1 OFFSET 5").get();
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'X1' }, G)).s, 403);
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'X1' }, an)).s, 400); // OEM demasiado corto
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'ABCD-1234', yearFrom: 2009 }, an)).s, 400);
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'ABCD-1234', yearFrom: 2026, yearTo: 2025 }, an)).s, 400);
+  assert.equal((await call('PUT', '/api/admin/parts/999999/oem', { vehicleId: 1, oem: 'ABCD-1234' }, an)).s, 404);
+
+  // genérico por modelo + variante desde el año modelo 2026: el VIN decide cuál aplica
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'gen-0001', brand: 'Dongfeng', alternates: ['alt-9', 'ALT-9'] }, an)).s, 201);
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'gen-0002', brand: 'Dongfeng', alternates: ['alt-9', 'ALT-9'] }, an)).s, 200); // misma clave: actualiza
+  assert.equal((await call('PUT', `/api/admin/parts/${part.id}/oem`, { vehicleId: 1, oem: 'NEW-2026', yearFrom: 2026, verified: true }, an)).s, 201);
+  const vin25 = '9BWZZZ377ST004251', vin2026 = '9BWZZZ377TT004253';
+  db.prepare("INSERT INTO units (vehicle_id,vin,plate,year) VALUES (1,?,?,2025)").run(vin25, 'OEM25A'); db.prepare("INSERT INTO units (vehicle_id,vin,plate,year) VALUES (1,?,?,2026)").run(vin2026, 'OEM26B');
+  assert.equal(oemFor(db, vin25, part.id).oem, 'GEN-0002'); assert.deepEqual(oemFor(db, vin25, part.id).alternates, ['ALT-9']);
+  assert.equal(oemFor(db, vin2026, part.id).oem, 'NEW-2026'); assert.equal(oemFor(db, vin2026, part.id).verified, true);
+  assert.equal(oemFor(db, 'NOEXISTE00000000A', part.id), null);
+
+  // consulta por VIN (staff) y cobertura
+  const f = (await call('GET', `/api/admin/vin/${vin2026}`, null, sv)).b; assert.equal(f.decoded.modelYear, 2026); assert.equal(f.unit.plate, 'OEM26B');
+  assert.equal(f.parts.find((x) => x.partId === part.id).oem, 'NEW-2026'); assert.ok(f.coverage.withOem >= 1 && f.coverage.withOem <= f.coverage.total);
+  assert.equal((await call('GET', '/api/admin/vin/ABC', null, sv)).s, 400); assert.equal((await call('GET', '/api/admin/vin/1HGBH41JXMN109186X', null, sv)).s, 400);
+  const miss = (await call('GET', '/api/admin/oem?vehicle=1&missing=1', null, sv)).b; assert.ok(miss.length > 0 && miss.every((x) => !x.oem));
+
+  // importación CSV (delimitador ;, alternos con |, errores por línea)
+  const skus = db.prepare("SELECT p.sku FROM parts p JOIN part_vehicles pv ON pv.part_id=p.id WHERE pv.vehicle_id=1 ORDER BY p.id LIMIT 2").all().map((x) => x.sku);
+  const csv = ['SKU;Vehículo;OEM;Marca;Alternos;Año desde;Año hasta;Verificado', `${skus[0]};nammi-430-plus;csv-1000;Dongfeng;a1|a2;;;sí`, `${skus[1]};Nammi 430 Plus;csv-2000;;;2024;2025;`, 'NOEXISTE;nammi-430-plus;csv-3000;;;;;', `${skus[0]};moto-x;csv-4000;;;;;`, `${skus[0]};nammi-430-plus;ab;;;;;`].join('\r\n');
+  const imp = (await call('POST', '/api/admin/oem/import', { csv }, an)); assert.equal(imp.s, 200); assert.equal(imp.b.created + imp.b.updated, 2); assert.equal(imp.b.errors.length, 3);
+  assert.deepEqual(imp.b.errors.map((e) => e.line), [4, 5, 6]);
+  assert.equal((await call('POST', '/api/admin/oem/import', { csv: 'a;b\n1;2' }, an)).s, 422);
+  assert.equal((await call('POST', '/api/admin/oem/import', { csv }, G)).s, 403);
+
+  // API del marketplace: repuestos y OEM compatibles con el VIN, solo con clave del alcance marketplace
+  const km = (await call2('POST', '/api/admin/integrations/keys', { name: 'MK-OEM', scopes: ['marketplace'] }, A)).b, kt = (await call2('POST', '/api/admin/integrations/keys', { name: 'TL-OEM', scopes: ['telemetry'] }, A)).b;
+  assert.equal((await call2('GET', `/api/v1/vin/${vin2026}/parts`)).s, 401); assert.equal((await call2('GET', `/api/v1/vin/${vin2026}/parts`, null, { authorization: 'Bearer ' + kt.key })).s, 403);
+  const v1 = await call2('GET', `/api/v1/vin/${vin2026}/parts`, null, { authorization: 'Bearer ' + km.key }); assert.equal(v1.s, 200);
+  assert.equal(v1.b.modelYear, 2026); assert.ok(v1.b.parts.every((x) => x.oem)); assert.ok(v1.b.parts.some((x) => x.oem === 'NEW-2026')); assert.equal(JSON.stringify(v1.b).includes('OEM26B'), false); // sin placa ni propietario
+  assert.equal((await call2('GET', '/api/v1/vin/9BWZZZ377TT00425A/parts', null, { authorization: 'Bearer ' + km.key })).s, 404);
+
+  // el conductor ve el OEM de su vehículo en su catálogo
+  const sk = db.prepare("SELECT p.sku FROM parts p WHERE p.id=?").get(part.id).sku;
+  const portal = (await call2('GET', '/api/portal/parts', null, { 'x-portal': contract.portalToken })).b.parts; assert.ok(portal.length > 0); assert.ok('oem' in portal.find((x) => x.sku === sk));
 });
