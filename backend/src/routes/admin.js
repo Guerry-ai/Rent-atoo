@@ -1,5 +1,7 @@
 import { Router } from 'express';
-import { bad, wrap, sha256, newToken, safeEq } from '../lib.js';
+import { bad, wrap, sha256, newToken } from '../lib.js';
+import { allow, auditor } from './auth.js';
+import { eraseApplication, runRetention } from '../retention.js';
 import { createCharges, today, addDays, statement } from '../finance.js';
 import { purchaseSchedule, PURCHASE_TERMS } from '../calc.js';
 
@@ -12,26 +14,20 @@ export const OFFICIAL = {
   simit: 'https://www.fcm.org.co/simit/',
 };
 
-export function adminRoutes({ db, cfg, fileUrl, provider }) {
-  const r = Router();
-  r.use((req, res, next) => {
-    if (!cfg.adminToken) return res.status(503).json({ error: 'ADMIN_TOKEN no configurado' });
-    if (!safeEq(req.get('x-admin-token') || '', cfg.adminToken)) return res.status(401).json({ error: 'No autorizado' });
-    next();
-  });
-  const audit = (req) => req.get('x-admin-name')?.slice(0, 60) || 'staff';
-
-  r.get('/applications', wrap((req, res) => res.json(db.prepare(
+export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
+  const r = Router(), audit = auditor(db), AN = allow('analista');
+  r.get('/applications', AN, wrap((req, res) => res.json(db.prepare(
     `SELECT a.id,a.status,a.full_name,a.doc_number,a.phone,a.weeks,a.weekly_payment,a.down_payment,a.created_at,a.submitted_at,v.model vehicle,
       (SELECT COUNT(*) FROM checks c WHERE c.application_id=a.id AND c.status='pendiente') pending_checks,
       (SELECT COUNT(*) FROM checks c WHERE c.application_id=a.id AND c.status='con_hallazgos') flagged
      FROM applications a JOIN vehicles v ON v.id=a.vehicle_id WHERE a.status<>'borrador' ORDER BY a.id DESC`).all())));
 
-  r.get('/applications/:id', wrap((req, res) => {
+  r.get('/applications/:id', AN, wrap((req, res) => {
     const a = db.prepare('SELECT a.*, v.model vehicle FROM applications a JOIN vehicles v ON v.id=a.vehicle_id WHERE a.id=?').get(Number(req.params.id));
     if (!a) throw bad('No encontrada', 404);
     const files = db.prepare("SELECT id,kind,mime,meta,sha256,created_at FROM files WHERE owner_type='application' AND owner_id=?").all(a.id)
       .map((f) => ({ ...f, meta: JSON.parse(f.meta), url: fileUrl(f.id) }));
+    audit(req, 'ver_solicitud', 'application', a.id);
     const { token_hash, ...rest } = a;
     res.json({ ...rest, data: JSON.parse(a.data), files,
       consents: db.prepare('SELECT consent_id,text_version,text_sha256,signature_name,ip,accepted_at FROM consents WHERE application_id=?').all(a.id),
@@ -40,7 +36,7 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
   }));
 
   // Ejecuta proveedores integrados; sin proveedor configurado la verificación queda pendiente para revisión manual.
-  r.post('/applications/:id/checks/run', wrap(async (req, res) => {
+  r.post('/applications/:id/checks/run', AN, wrap(async (req, res) => {
     const a = db.prepare('SELECT * FROM applications WHERE id=?').get(Number(req.params.id));
     if (!a || a.status === 'borrador') throw bad('No encontrada', 404);
     const out = [];
@@ -52,17 +48,18 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
     res.json(out);
   }));
 
-  r.patch('/checks/:id', wrap((req, res) => {
+  r.patch('/checks/:id', AN, wrap((req, res) => {
     const { status, notes, reportRef } = req.body || {};
     if (!CHECK_STATUS.includes(status)) throw bad('Estado inválido');
     if (status === 'con_hallazgos' && !String(notes || '').trim()) throw bad('Describe los hallazgos');
     const x = db.prepare("UPDATE checks SET status=?,notes=?,report_ref=?,checked_by=?,checked_at=datetime('now') WHERE id=?")
-      .run(status, String(notes ?? '').slice(0, 2000) || null, String(reportRef ?? '').slice(0, 100) || null, audit(req), Number(req.params.id));
+      .run(status, String(notes ?? '').slice(0, 2000) || null, String(reportRef ?? '').slice(0, 100) || null, req.user.email, Number(req.params.id));
+    audit(req, 'verificacion', 'check', req.params.id, status);
     if (!x.changes) throw bad('No encontrada', 404);
     res.json({ ok: true });
   }));
 
-  r.patch('/applications/:id', wrap((req, res) => {
+  r.patch('/applications/:id', AN, wrap((req, res) => {
     const { status, note } = req.body || {};
     if (!APP_STATUS.includes(status)) throw bad(`Estado válido: ${APP_STATUS.join(', ')}`);
     const a = db.prepare('SELECT * FROM applications WHERE id=?').get(Number(req.params.id));
@@ -73,12 +70,13 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
         throw bad(`Verificaciones sin resolver: ${open.map((o) => `${o.type}(${o.status})`).join(', ')}. Para aprobar igualmente envía override=true y una justificación (≥10 caracteres).`, 409);
     }
     db.prepare("UPDATE applications SET status=?,review_note=?,updated_at=datetime('now') WHERE id=?").run(status, String(note ?? '').slice(0, 2000) || null, a.id);
+    audit(req, 'decision_solicitud', 'application', a.id, `${status}${req.body.override ? ' (override)' : ''}: ${note || ''}`);
     res.json({ ok: true });
   }));
 
   // Unidades físicas
   r.get('/units', wrap((req, res) => res.json(db.prepare('SELECT u.*, v.model FROM units u JOIN vehicles v ON v.id=u.vehicle_id ORDER BY u.id').all())));
-  r.post('/units', wrap((req, res) => {
+  r.post('/units', AN, wrap((req, res) => {
     const b = req.body || {}, vin = String(b.vin || '').toUpperCase(), plate = String(b.plate || '').toUpperCase();
     if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(vin)) throw bad('VIN inválido (17 caracteres)');
     if (!/^[A-Z]{3}\d{2}[A-Z\d]$/.test(plate)) throw bad('Placa inválida');
@@ -86,12 +84,13 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
     try {
       const id = db.prepare('INSERT INTO units (vehicle_id,vin,plate,color,year,odometer) VALUES (?,?,?,?,?,?)')
         .run(Number(b.vehicleId), vin, plate, b.color ?? null, Number(b.year) || null, Number(b.odometer) || 0).lastInsertRowid;
+      audit(req, 'crear_unidad', 'unit', id, plate);
       res.status(201).json({ id: Number(id) });
     } catch (e) { if (/UNIQUE/.test(e.message)) throw bad('VIN o placa ya registrados', 409); throw e; }
   }));
 
   // Contrato: convierte solicitud aprobada en contrato y genera el estado de cuenta (cargos semanales).
-  r.post('/applications/:id/contract', wrap((req, res) => {
+  r.post('/applications/:id/contract', AN, wrap((req, res) => {
     const a = db.prepare('SELECT * FROM applications WHERE id=?').get(Number(req.params.id));
     if (!a || a.status !== 'aprobada') throw bad('La solicitud debe estar aprobada', 409);
     const u = db.prepare('SELECT * FROM units WHERE id=?').get(Number(req.body?.unitId));
@@ -109,17 +108,18 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
       db.prepare('UPDATE vehicles SET stock=MAX(stock-1,0) WHERE id=?').run(a.vehicle_id);
       db.prepare("UPDATE applications SET status='contrato' WHERE id=?").run(a.id);
       db.exec('COMMIT');
+      audit(req, 'crear_contrato', 'contract', cid);
       const portal = `${cid}.${token}`;
       res.status(201).json({ contractId: cid, portalToken: portal, portalUrl: `${cfg.baseUrl}/portal.html?t=${portal}` });
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   }));
 
-  r.get('/contracts', wrap((req, res) => res.json(db.prepare(
+  r.get('/contracts', AN, wrap((req, res) => res.json(db.prepare(
     `SELECT c.id,c.start_date,c.status,c.weekly_payment,a.full_name,a.phone,u.plate,u.id unit_id FROM contracts c
      JOIN applications a ON a.id=c.application_id JOIN units u ON u.id=c.unit_id ORDER BY c.id DESC`).all())));
 
   // Ejercer la opción de compra: requiere canon pagado en su totalidad y sin mora; genera las cuotas mensuales.
-  r.post('/contracts/:id/purchase-option', wrap((req, res) => {
+  r.post('/contracts/:id/purchase-option', AN, wrap((req, res) => {
     const c = db.prepare('SELECT * FROM contracts WHERE id=?').get(Number(req.params.id));
     if (!c) throw bad('Contrato no encontrado', 404);
     const months = Number(req.body?.months);
@@ -136,17 +136,27 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
       db.prepare("UPDATE contracts SET purchase_months=?, purchase_exercised_at=datetime('now'), status='opcion_compra' WHERE id=?").run(months, c.id);
       db.exec('COMMIT');
     } catch (e) { db.exec('ROLLBACK'); throw e; }
+    audit(req, 'opcion_compra', 'contract', c.id, `${months} meses`);
     res.status(201).json({ months, principal, monthlyPayment: rows[0].amount, installments: rows.length });
   }));
 
-  r.put('/vehicles/:id', wrap((req, res) => {
+  r.put('/vehicles/:id', allow(), wrap((req, res) => {
     const b = req.body || {}, id = Number(req.params.id), cur = db.prepare('SELECT * FROM vehicles WHERE id=?').get(id);
     if (!cur) throw bad('No encontrado', 404);
     const price = b.price ?? cur.price, weekly = b.weekly_rent ?? cur.weekly_rent, weeks = b.rent_weeks ?? cur.rent_weeks,
       disc = b.discount_pct ?? cur.discount_pct, ea = b.purchase_ea ?? cur.purchase_ea, stock = b.stock ?? cur.stock;
     if (!(price > 0) || !(weekly > 0) || !Number.isInteger(weeks) || weeks < 1 || !(disc >= 0 && disc < 1) || !(ea >= 0 && ea <= 1) || !Number.isInteger(stock) || stock < 0) throw bad('Valores inválidos');
     db.prepare('UPDATE vehicles SET price=?,weekly_rent=?,rent_weeks=?,discount_pct=?,purchase_ea=?,stock=?,active=? WHERE id=?').run(price, weekly, weeks, disc, ea, stock, (b.active ?? cur.active) ? 1 : 0, id);
+    audit(req, 'editar_vehiculo', 'vehicle', id, JSON.stringify(b));
     res.json({ ok: true });
   }));
+
+  // Habeas data: supresión a solicitud del titular (no aplica con contrato) y retención automática.
+  r.post('/applications/:id/erase', allow(), wrap((req, res) => {
+    if (String(req.body?.reason || '').trim().length < 5) throw bad('Indica el motivo de la supresión');
+    if (!eraseApplication(db, removeFile, Number(req.params.id), { keepRow: true })) throw bad('La solicitud tiene contrato: no se puede suprimir', 409);
+    audit(req, 'suprimir_datos', 'application', req.params.id, req.body.reason); res.json({ ok: true });
+  }));
+  r.post('/retention/run', allow(), wrap((req, res) => { const o = runRetention(db, cfg, removeFile); audit(req, 'retencion', null, null, JSON.stringify(o)); res.json(o); }));
   return r;
 }

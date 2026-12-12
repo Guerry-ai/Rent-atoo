@@ -3,8 +3,8 @@
 <script type="module">
 import { esc, money, api, $ } from './common.js';
 const id = new URLSearchParams(location.search).get('id');
-const staff = sessionStorage.getItem('ra_admin'), portal = localStorage.getItem('ra_portal');
-const a = staff ? await api(`/api/admin/acts/${id}`, { headers: { 'x-admin-token': staff } }) : await api(`/api/portal/acts/${id}`, { headers: { 'x-portal': portal } });
+const staff = sessionStorage.getItem('ra_token'), portal = localStorage.getItem('ra_portal');
+const a = staff ? await api(`/api/admin/acts/${id}`, { headers: { authorization: 'Bearer ' + staff } }) : await api(`/api/portal/acts/${id}`, { headers: { 'x-portal': portal } });
 const km = (n) => (n == null ? '—' : n.toLocaleString('es-CO') + ' km'), pct = (n) => (n == null ? '—' : n + '%');
 $('#a').innerHTML = `<h1>Acta de entrega de mantenimiento ${a.number}</h1>
 <div class="card"><div class="row"><span>Cliente</span><b>${esc(a.full_name)} · CC ${esc(a.doc_number)}</b></div><div class="row"><span>Vehículo</span><b>${esc(a.brand)} ${esc(a.model)} ${a.year || ''} · Placa ${esc(a.plate)}</b></div>

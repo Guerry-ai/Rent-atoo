@@ -24,6 +24,18 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
       data TEXT NOT NULL DEFAULT '{}', review_note TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), submitted_at TEXT);
 
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin','analista','servicio','inspector')), pass_hash TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), token_hash TEXT UNIQUE NOT NULL,
+      expires_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL DEFAULT (datetime('now')), user_id INTEGER, user_email TEXT,
+      action TEXT NOT NULL, entity TEXT, entity_id TEXT, detail TEXT, ip TEXT);
+
     CREATE TABLE IF NOT EXISTS files (
       id INTEGER PRIMARY KEY AUTOINCREMENT, owner_type TEXT NOT NULL, owner_id INTEGER NOT NULL, kind TEXT NOT NULL,
       path TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, meta TEXT NOT NULL DEFAULT '{}',
@@ -99,6 +111,7 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_ea', 'REAL NOT NULL DEFAULT 0.22');
   addCol('contracts', 'purchase_months', 'INTEGER');
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
+  addCol('files', 'enc', 'INTEGER NOT NULL DEFAULT 0');
   addCol('ledger', 'category', "TEXT NOT NULL DEFAULT 'renta'");
   seed(db);
   return db;

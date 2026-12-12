@@ -1,14 +1,19 @@
 import { $, esc, money, api } from './common.js';
-const H = () => ({ 'x-admin-token': sessionStorage.ra_admin, 'x-admin-name': sessionStorage.ra_name || '' });
+const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular' };
 
-$('#go').onclick = () => { sessionStorage.ra_admin = $('#tok').value; sessionStorage.ra_name = $('#nm').value; boot(); };
+$('#go').onclick = async () => {
+  try { const r = await api('/api/auth/login', { method: 'POST', body: { email: $('#em').value, password: $('#pw').value } }); sessionStorage.ra_token = r.token; $('#pw').value = ''; boot(); }
+  catch (e) { $('#m').textContent = e.message; }
+};
+$('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/auth/logout', { method: 'POST', headers: H() }); } catch {} sessionStorage.removeItem('ra_token'); location.reload(); };
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, insp })[b.dataset.t]();
+  ({ sol, flota, serv, insp, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -90,8 +95,30 @@ async function insp() {
   };
 }
 
-async function boot() {
-  try { await A('/applications'); $('#login').hidden = true; $('#main').hidden = false; sol(); }
-  catch (e) { $('#m').textContent = e.message; $('#login').hidden = false; $('#main').hidden = true; }
+async function users() {
+  const u = await A('/users');
+  $('#t-users').innerHTML = `<div class="two"><div class="card"><h3>Usuarios</h3><table><thead><tr><th>Correo</th><th>Rol</th><th>Estado</th><th></th></tr></thead><tbody>${u.map((x) => `<tr><td>${esc(x.email)}<br><span class="small">${esc(x.name)}</span></td><td>${esc(x.role)}</td><td>${x.active ? pill('sin_hallazgos').replace('sin_hallazgos', 'activo') : pill('error').replace('error', 'inactivo')}</td>
+  <td><button class="ghost" data-tg="${x.id}" data-a="${x.active}">${x.active ? 'Desactivar' : 'Activar'}</button> <button class="ghost" data-pw="${x.id}">Nueva clave</button></td></tr>`).join('')}</tbody></table><div class="msg err" id="um"></div></div>
+  <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>admin</option></select>
+  <label>Contraseña (≥12, letras y números)</label><input id="np" type="password"><br><br><button id="nu">Crear</button></div></div>`;
+  $('#nu').onclick = async () => { try { await A('/users', { method: 'POST', body: { email: $('#ne').value, name: $('#nn').value, role: $('#nr').value, password: $('#np').value } }); users(); } catch (e) { $('#um').textContent = e.message; } };
+  document.querySelectorAll('[data-tg]').forEach((b) => b.onclick = async () => { try { await A(`/users/${b.dataset.tg}`, { method: 'PATCH', body: { active: b.dataset.a !== '1' } }); users(); } catch (e) { $('#um').textContent = e.message; } });
+  document.querySelectorAll('[data-pw]').forEach((b) => b.onclick = async () => { const p = prompt('Nueva contraseña (≥12, letras y números):'); if (!p) return; try { await A(`/users/${b.dataset.pw}`, { method: 'PATCH', body: { password: p } }); alert('Contraseña actualizada y sesiones cerradas'); } catch (e) { $('#um').textContent = e.message; } });
 }
-if (sessionStorage.ra_admin) boot();
+
+async function audit() {
+  const l = await A('/audit?limit=300');
+  $('#t-audit').innerHTML = `<div style="padding:0 5vw"><button class="ghost" id="ret">Ejecutar política de retención ahora</button> <span class="small" id="rm"></span></div><table><thead><tr><th>Fecha (UTC)</th><th>Usuario</th><th>Acción</th><th>Entidad</th><th>Detalle</th><th>IP</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(x.at)}</td><td>${esc(x.user_email)}</td><td>${esc(x.action)}</td><td>${esc(x.entity)} ${esc(x.entity_id)}</td><td class="small">${esc(x.detail)}</td><td class="small">${esc(x.ip)}</td></tr>`).join('')}</tbody></table>`;
+  $('#ret').onclick = async () => { const r = await A('/retention/run', { method: 'POST' }); $('#rm').textContent = `Borradores eliminados: ${r.drafts} · Rechazadas anonimizadas: ${r.rejected}`; };
+}
+
+async function boot() {
+  try {
+    const me = await api('/api/auth/me', { headers: H() });
+    $('#login').hidden = true; $('#main').hidden = false; $('#me').textContent = `${me.name} (${me.role})`;
+    const tabs = [...document.querySelectorAll('.tabs button')];
+    tabs.forEach((b) => { b.hidden = !TABS[b.dataset.t].includes(me.role); });
+    const first = tabs.find((b) => !b.hidden); first.click();
+  } catch (e) { sessionStorage.removeItem('ra_token'); $('#m').textContent = sessionStorage.ra_token ? e.message : ''; $('#login').hidden = false; $('#main').hidden = true; }
+}
+if (sessionStorage.ra_token) boot();

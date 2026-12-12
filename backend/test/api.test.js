@@ -5,24 +5,30 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.js';
+import { createUser } from '../src/routes/auth.js';
 import { createApp } from '../src/app.js';
 import { purchaseOffer, purchaseSchedule, monthlyRate } from '../src/calc.js';
 import { SLOTS } from '../src/slots.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-'));
 const wompi = { publicKey: 'pub_test', integritySecret: 'integ', eventsSecret: 'evsecret', checkoutUrl: 'https://checkout.wompi.co/p/' };
-const srv = createApp(openDb(':memory:'), { adminToken: 's3cret', uploadDir: dir, wompi, minAge: 21 }).listen(0);
+const db = openDb(':memory:');
+const PW = 'Contrasena-Segura-123';
+for (const [email, role] of [['admin@ra.co', 'admin'], ['ana@ra.co', 'analista'], ['ins@ra.co', 'inspector'], ['srv@ra.co', 'servicio']]) createUser(db, { email, name: role, role, password: PW });
+const application = createApp(db, { uploadDir: dir, wompi, minAge: 21, fileKey: crypto.randomBytes(32) });
+const srv = application.listen(0);
 const base = `http://localhost:${srv.address().port}`;
 test.after(() => { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(32)]);
-const A = { 'x-admin-token': 's3cret' };
 const J = { 'content-type': 'application/json' };
 const call = async (m, p, body, h = {}) => {
   const r = await fetch(base + p, { method: m, headers: { ...J, ...h }, body: body ? JSON.stringify(body) : undefined });
   return { s: r.status, b: await r.json().catch(() => null) };
 };
+const login = async (email, password = PW) => (await call('POST', '/api/auth/login', { email, password })).b?.token;
+const A = { authorization: 'Bearer ' + (await login('admin@ra.co')) };
 const upload = async (p, buf, fields, h = {}, name = 'x.png') => {
   const fd = new FormData(); for (const [k, v] of Object.entries(fields)) fd.append(k, v);
   fd.append('file', new Blob([buf]), name);
@@ -196,4 +202,62 @@ test('opción de compra: solo con canon pagado; genera cuotas a 36/48 meses', as
   assert.equal((await call('POST', `/api/admin/contracts/${contract.contractId}/purchase-option`, { months: 36 }, A)).s, 409);
   const after = (await call('GET', '/api/portal/statement', null, P)).b;
   assert.equal(after.entries.filter((e) => e.category === 'compra').length, 48); assert.equal(after.purchase.exercisedMonths, 48);
+});
+
+test('roles y permisos', async () => {
+  const ins = { authorization: 'Bearer ' + (await login('ins@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) };
+  assert.equal((await call('GET', '/api/admin/applications', null, ins)).s, 403);
+  assert.equal((await call('GET', '/api/admin/applications', null, an)).s, 200);
+  assert.equal((await call('GET', '/api/admin/users', null, an)).s, 403);
+  assert.equal((await call('POST', '/api/admin/inspections', { unitId: 1, kind: 'entrada' }, an)).s, 403);
+  assert.equal((await call('POST', '/api/admin/inspections', { unitId: 1, kind: 'entrada' }, ins)).s, 201);
+  assert.equal((await call('POST', '/api/admin/service-centers', { name: 'x', city: 'y', address: 'z' }, ins)).s, 403);
+  assert.equal((await call('GET', '/api/admin/appointments', null, sv)).s, 200);
+  assert.equal((await call('PUT', '/api/admin/vehicles/1', { price: 1 }, an)).s, 403);
+  assert.equal((await call('GET', '/api/admin/applications', null, { authorization: 'Bearer nope' })).s, 401);
+  const me = (await call('GET', '/api/auth/me', null, ins)).b; assert.equal(me.role, 'inspector');
+  await call('POST', '/api/auth/logout', null, ins);
+  assert.equal((await call('GET', '/api/auth/me', null, ins)).s, 401);
+});
+
+test('gestión de usuarios, contraseñas y bloqueo', async () => {
+  assert.equal((await call('POST', '/api/admin/users', { email: 'x@ra.co', name: 'X', role: 'analista', password: 'corta' }, A)).s, 400);
+  const u = await call('POST', '/api/admin/users', { email: 'nuevo@ra.co', name: 'Nuevo', role: 'servicio', password: 'Otra-Clave-12345' }, A);
+  assert.equal(u.s, 201);
+  assert.equal((await call('POST', '/api/admin/users', { email: 'nuevo@ra.co', name: 'N', role: 'servicio', password: 'Otra-Clave-12345' }, A)).s, 409);
+  for (let i = 0; i < 5; i++) assert.equal((await call('POST', '/api/auth/login', { email: 'nuevo@ra.co', password: 'mala' })).s, 401);
+  assert.equal((await call('POST', '/api/auth/login', { email: 'nuevo@ra.co', password: 'Otra-Clave-12345' })).s, 423); // bloqueado
+  assert.equal((await call('PATCH', `/api/admin/users/${u.b.id}`, { password: 'Clave-Reseteada-99' }, A)).s, 200); // admin desbloquea
+  const t = await login('nuevo@ra.co', 'Clave-Reseteada-99'); assert.ok(t);
+  assert.equal((await call('PATCH', `/api/admin/users/${u.b.id}`, { active: false }, A)).s, 200);
+  assert.equal((await call('GET', '/api/auth/me', null, { authorization: 'Bearer ' + t })).s, 401);
+  assert.equal((await call('PATCH', '/api/admin/users/1', { active: false }, A)).s, 400); // no auto-desactivarse
+  const log = (await call('GET', '/api/admin/audit', null, A)).b.map((x) => x.action);
+  for (const a of ['login', 'login_fallido', 'crear_usuario', 'decision_solicitud', 'crear_contrato', 'ver_solicitud']) assert.ok(log.includes(a), a);
+});
+
+test('archivos cifrados en reposo y servidos descifrados', async () => {
+  const f = db.prepare("SELECT id,path,enc FROM files WHERE kind='cedula_frente'").get();
+  assert.equal(f.enc, 1);
+  const raw = fs.readFileSync(path.join(dir, f.path));
+  assert.equal(raw.subarray(0, 3).toString(), 'RA1'); assert.notEqual(raw.indexOf(PNG), 0); assert.equal(raw.indexOf(PNG), -1);
+  const d = (await call('GET', `/api/admin/applications/${appId}`, null, A)).b, file = d.files.find((x) => x.kind === 'cedula_frente');
+  const got = Buffer.from(await (await fetch(base + file.url)).arrayBuffer());
+  assert.ok(got.equals(PNG));
+});
+
+test('retención y supresión (habeas data)', async () => {
+  const mk = async () => (await call('POST', '/api/applications', { vehicle: 'aeolus-l7' })).b;
+  const old = await mk(), fresh = await mk();
+  await upload(`/api/applications/${old.id}/files`, PNG, { kind: 'cedula_frente' }, { 'x-app-token': old.token });
+  const oldPath = db.prepare("SELECT path FROM files WHERE owner_id=? AND owner_type='application'").get(old.id).path;
+  db.prepare("UPDATE applications SET updated_at=datetime('now','-40 days') WHERE id=?").run(old.id);
+  const r = (await call('POST', '/api/admin/retention/run', null, A)).b;
+  assert.equal(r.drafts, 1);
+  assert.equal(fs.existsSync(path.join(dir, oldPath)), false);
+  assert.ok(db.prepare('SELECT 1 FROM applications WHERE id=?').get(fresh.id));
+  assert.equal(db.prepare('SELECT 1 FROM applications WHERE id=?').get(old.id), undefined);
+  // supresión a solicitud: bloqueada si hay contrato
+  assert.equal((await call('POST', `/api/admin/applications/${appId}/erase`, { reason: 'solicitud del titular' }, A)).s, 409);
+  assert.equal((await call('POST', `/api/admin/applications/${fresh.id}/erase`, { reason: '' }, A)).s, 400);
 });

@@ -3,12 +3,15 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { rentPlan, purchaseOffer } from './calc.js';
-import { bad, wrap, makeUploader, sign, safeEq } from './lib.js';
+import crypto from 'node:crypto';
+import { bad, wrap, makeUploader, sign, safeEq, parseKey, sendDecrypted } from './lib.js';
+import { authRoutes, userRoutes, authMiddleware } from './routes/auth.js';
 import { applicantRoutes } from './routes/applicants.js';
 import { adminRoutes } from './routes/admin.js';
 import { fleetRoutes } from './routes/fleet.js';
 import { portalRoutes, webhookRoute } from './routes/portal.js';
 import { makeProvider } from './providers.js';
+import { runRetention } from './retention.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const vehicleOut = (v) => v && { ...v, features: JSON.parse(v.features || '[]'), active: !!v.active };
@@ -18,7 +21,8 @@ export function loadConfig(o = {}) {
   const wompi = { publicKey: e.WOMPI_PUBLIC_KEY, integritySecret: e.WOMPI_INTEGRITY_SECRET, eventsSecret: e.WOMPI_EVENTS_SECRET,
     checkoutUrl: e.WOMPI_CHECKOUT_URL || 'https://checkout.wompi.co/p/', ...o.wompi };
   wompi.enabled = !!(wompi.publicKey && wompi.integritySecret);
-  return { adminToken: e.ADMIN_TOKEN, uploadDir: e.UPLOAD_DIR || 'data/uploads', currency: 'COP', minAge: 21,
+  return { uploadDir: e.UPLOAD_DIR || 'data/uploads', fileKey: parseKey(e.FILE_ENC_KEY), urlSecret: e.URL_SECRET || crypto.randomBytes(32).toString('hex'),
+    retention: { draftDays: Number(e.RETENTION_DRAFT_DAYS) || 30, rejectedDays: Number(e.RETENTION_REJECTED_DAYS) || 180 }, currency: 'COP', minAge: 21,
     baseUrl: e.BASE_URL || `http://localhost:${e.PORT || 3000}`,
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]' },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' }, ...o, wompi };
@@ -26,6 +30,8 @@ export function loadConfig(o = {}) {
 
 export function createApp(db, opts = {}) {
   const cfg = loadConfig(opts);
+  if (!cfg.fileKey && process.env.NODE_ENV === 'production') throw new Error('FILE_ENC_KEY es obligatorio en producción (cifrado de archivos en reposo)');
+  if (!cfg.fileKey) console.warn('ADVERTENCIA: FILE_ENC_KEY no definido; los archivos se guardan SIN cifrar.');
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -36,28 +42,32 @@ export function createApp(db, opts = {}) {
   app.use(express.json({ limit: '100kb' }));
   app.use(express.static(path.join(__dir, '../../public')));
 
-  const uploader = makeUploader(cfg.uploadDir);
-  const urlSecret = `files:${cfg.adminToken || 'dev'}:${cfg.uploadDir}`;
+  const uploader = makeUploader(cfg.uploadDir, cfg.fileKey);
+  const urlSecret = cfg.urlSecret;
   const fileUrl = (id) => { const exp = Math.floor(Date.now() / 1000) + 900; return `/api/files/${id}?exp=${exp}&sig=${sign(urlSecret, id, exp)}`; };
   const saveFile = ({ ownerType, ownerId, kind, stored, meta = {} }) => Number(db.prepare(
-    'INSERT INTO files (owner_type,owner_id,kind,path,mime,size,sha256,meta) VALUES (?,?,?,?,?,?,?,?)')
-    .run(ownerType, ownerId, kind, stored.rel, stored.mime, stored.size, stored.sha, JSON.stringify(meta)).lastInsertRowid);
+    'INSERT INTO files (owner_type,owner_id,kind,path,mime,size,sha256,meta,enc) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(ownerType, ownerId, kind, stored.rel, stored.mime, stored.size, stored.sha, JSON.stringify(meta), stored.enc ? 1 : 0).lastInsertRowid);
   const removeFile = (id) => {
     const f = db.prepare('SELECT path FROM files WHERE id=?').get(id);
     if (!f) return;
     db.prepare('DELETE FROM files WHERE id=?').run(id);
     fs.rmSync(path.join(cfg.uploadDir, f.path), { force: true });
   };
+  app.locals.runRetention = () => runRetention(db, cfg, removeFile);
   const ctx = { db, cfg, uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
 
   // Archivos privados: URL firmada de 15 min (el panel/portal la obtiene ya autenticado). Soporta Range para video.
   app.get('/api/files/:id', wrap((req, res) => {
     const id = Number(req.params.id), exp = Number(req.query.exp);
     if (!(exp > Date.now() / 1000) || !safeEq(String(req.query.sig || ''), sign(urlSecret, id, exp))) throw bad('Enlace vencido o inválido', 403);
-    const f = db.prepare('SELECT path,mime FROM files WHERE id=?').get(id);
+    const f = db.prepare('SELECT path,mime,enc FROM files WHERE id=?').get(id);
     if (!f) throw bad('No encontrado', 404);
     res.set({ 'Content-Type': f.mime, 'Cache-Control': 'private, max-age=600', 'Content-Disposition': 'inline' });
-    res.sendFile(path.resolve(cfg.uploadDir, f.path));
+    const abs = path.resolve(cfg.uploadDir, f.path);
+    if (!f.enc) return res.sendFile(abs);
+    if (!cfg.fileKey) throw bad('Falta FILE_ENC_KEY para leer archivos cifrados', 500);
+    sendDecrypted(res, abs, cfg.fileKey);
   }));
 
   app.get('/api/config', (req, res) => res.json({ currency: cfg.currency, minAge: cfg.minAge }));
@@ -77,8 +87,11 @@ export function createApp(db, opts = {}) {
   app.use('/api', applicantRoutes(ctx));
   app.use('/api/webhooks', webhookRoute(ctx));
   app.use('/api/portal', portalRoutes(ctx));
+  app.use('/api/auth', authRoutes(ctx));
+  app.use('/api/admin', authMiddleware(db));
   app.use('/api/admin', adminRoutes(ctx));
   app.use('/api/admin', fleetRoutes(ctx));
+  app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));
   app.use((err, req, res, next) => {

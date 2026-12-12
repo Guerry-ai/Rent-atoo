@@ -5,7 +5,9 @@ Node ≥ 22.5, Express, SQLite (`node:sqlite`), frontend estático.
 
 ```
 npm install
-ADMIN_TOKEN=<secreto> npm start    # http://localhost:3000
+# Primer arranque: crea el administrador inicial y cifra archivos
+ADMIN_EMAIL=admin@empresa.co ADMIN_PASSWORD='<≥12, letras y números>' \
+FILE_ENC_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))") npm start   # http://localhost:3000
 npm test
 ```
 
@@ -28,12 +30,23 @@ npm test
 | Inspecciones | `inspeccion.html` | 12 evidencias obligatorias por entrada/salida: 4 esquinas, VIN en parabrisas, capó, baúl, odómetro, tablero apagado/encendido, video modo D, video de cámaras en tablet. Repositorio por unidad |
 
 ## Variables de entorno
-`ADMIN_TOKEN`, `PORT`, `BASE_URL`, `DB_FILE`, `UPLOAD_DIR`, `COMPANY_NAME`, `COMPANY_NIT`, `COMPANY_EMAIL`,
+`ADMIN_EMAIL`/`ADMIN_PASSWORD` (solo si no hay usuarios), `FILE_ENC_KEY` (64 hex; **obligatoria con NODE_ENV=production**; guárdala fuera del servidor y respáldala: sin ella los archivos no se pueden leer), `URL_SECRET`, `RETENTION_DRAFT_DAYS` (30), `RETENTION_REJECTED_DAYS` (180), `PORT`, `BASE_URL`, `DB_FILE`, `UPLOAD_DIR`, `COMPANY_NAME`, `COMPANY_NIT`, `COMPANY_EMAIL`,
 `WOMPI_PUBLIC_KEY`, `WOMPI_INTEGRITY_SECRET`, `WOMPI_EVENTS_SECRET` (configurar la URL de eventos en Wompi: `<BASE_URL>/api/webhooks/wompi`), `PAYMENTS_SIMULATE=1` (solo desarrollo).
 
-## Límites actuales (leer antes de producción)
-- **Consultas externas no automatizadas.** Policía, Contraloría, Procuraduría, SIMIT y DataCrédito requieren convenio/credenciales; hoy quedan "pendiente" y el analista registra el resultado en el panel (con enlace a la fuente oficial). Para integrarlas: `backend/src/providers.js`.
-- **Identidad:** revisión visual manual (no hay biometría/liveness ni consulta a Registraduría). El GPS del navegador puede falsearse.
-- **Textos legales** (`backend/src/legal.js`) son borrador: revisión por abogado (habeas data, contrato, juramento, tasa dentro del tope de usura).
-- Precios (COP), tasa 12 % y plan de mantenimiento son **referenciales**; ajustar con datos oficiales.
-- Panel/portal usan token (sin usuarios/roles). Archivos en disco local (`data/uploads`): usar almacenamiento cifrado y política de retención en producción.
+## Seguridad y datos personales
+- **Usuarios y roles** (`/api/auth/login`, sesión de 12 h, bloqueo de 15 min tras 5 intentos fallidos, contraseñas con scrypt): `admin` (todo, usuarios, auditoría, precios, supresión), `analista` (solicitudes, verificaciones, contratos, compra), `servicio` (centros, citas, actas, inspecciones), `inspector` (inspecciones).
+- **Bitácora de auditoría** (`/api/admin/audit`): logins, accesos a datos de una solicitud, decisiones, contratos, compras, cambios de precios y usuarios.
+- **Archivos cifrados en reposo** con AES-256-GCM (clave `FILE_ENC_KEY`); se sirven descifrados por URL firmada de 15 min. No hay rotación de clave automática.
+- **Retención/supresión:** borradores > 30 días se eliminan; solicitudes rechazadas > 180 días se anonimizan y se borran sus archivos (diario y manual desde Auditoría); supresión a solicitud del titular `POST /api/admin/applications/:id/erase`. Nunca se tocan solicitudes con contrato. **Plazos a validar con asesoría legal.**
+
+## Pendientes (requieren credenciales, contratos o datos externos)
+- **Wompi:** llaves y URL de eventos.
+- **Verificaciones externas** (Policía, Contraloría, Procuraduría, SIMIT, DataCrédito): convenio/proveedor; integrar en `backend/src/providers.js`. Hoy se registran manualmente.
+- **Revisión legal** de `backend/src/legal.js`, plazos de retención y tasa frente a usura.
+- **Datos oficiales** de especificaciones técnicas y plan de mantenimiento.
+
+## Límites actuales
+- Identidad: revisión visual manual (sin biometría/liveness ni Registraduría); el GPS del navegador puede falsearse.
+- Cargas en tránsito pasan por un archivo temporal sin cifrar hasta que se procesan (se borra siempre al terminar).
+- Sin 2FA para el personal; sin HTTPS propio (usar proxy/TLS).
+- Precios del plan comercial en `backend/src/db.js` son los acordados; especificaciones y mantenimiento son referenciales.

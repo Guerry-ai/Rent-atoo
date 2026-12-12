@@ -1,15 +1,8 @@
 import { Router } from 'express';
-import { bad, wrap, safeEq } from '../lib.js';
+import { bad, wrap } from '../lib.js';
+import { allow, auditor } from './auth.js';
 import { SLOTS } from '../slots.js';
 import { actView } from '../acts.js';
-
-export function staffGuard(cfg) {
-  return (req, res, next) => {
-    if (!cfg.adminToken) return res.status(503).json({ error: 'ADMIN_TOKEN no configurado' });
-    if (!safeEq(req.get('x-admin-token') || '', cfg.adminToken)) return res.status(401).json({ error: 'No autorizado' });
-    next();
-  };
-}
 
 export function inspectionView(db, id, fileUrl) {
   const i = db.prepare('SELECT i.*, u.plate, u.vin FROM inspections i JOIN units u ON u.id=i.unit_id WHERE i.id=?').get(id);
@@ -20,13 +13,12 @@ export function inspectionView(db, id, fileUrl) {
 }
 
 export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }) {
-  const r = Router();
+  const r = Router(), audit = auditor(db), INS = allow('inspector', 'servicio'), SV = allow('servicio');
   r.get('/slots', (req, res) => res.json(SLOTS));
-  r.use(staffGuard(cfg));
-  const who = (req) => req.get('x-admin-name')?.slice(0, 60) || 'staff';
+  const who = (req) => req.user.name;
 
   // ---- Inspecciones ----
-  r.post('/inspections', wrap((req, res) => {
+  r.post('/inspections', INS, wrap((req, res) => {
     const b = req.body || {};
     const u = db.prepare('SELECT * FROM units WHERE id=?').get(Number(b.unitId));
     if (!u) throw bad('Unidad no encontrada', 404);
@@ -35,6 +27,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     if (b.contractId && !contract) throw bad('Contrato no corresponde a la unidad');
     const id = db.prepare('INSERT INTO inspections (unit_id,contract_id,kind,odometer,notes,inspector) VALUES (?,?,?,?,?,?)')
       .run(u.id, contract?.id ?? null, b.kind, Number.isInteger(b.odometer) ? b.odometer : null, String(b.notes ?? '').slice(0, 1000) || null, who(req)).lastInsertRowid;
+    audit(req, 'abrir_inspeccion', 'inspection', id, `${b.kind} unidad ${u.id}`);
     res.status(201).json({ id: Number(id) });
   }));
 
@@ -44,7 +37,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     res.json(v);
   }));
 
-  r.post('/inspections/:id/media', uploader.single, wrap(async (req, res) => {
+  r.post('/inspections/:id/media', INS, uploader.single, wrap(async (req, res) => {
     const i = db.prepare('SELECT * FROM inspections WHERE id=?').get(Number(req.params.id));
     const slot = SLOTS.find((s) => s.id === req.body?.slot);
     if (!i || i.status !== 'abierta' || !slot) { uploader.discard(req.file); throw bad(!slot ? 'Slot inválido' : 'Inspección no disponible', i ? 409 : 404); }
@@ -57,7 +50,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     res.status(201).json({ fileId: fid, slot: slot.id });
   }));
 
-  r.post('/inspections/:id/complete', wrap((req, res) => {
+  r.post('/inspections/:id/complete', INS, wrap((req, res) => {
     const v = inspectionView(db, Number(req.params.id), fileUrl);
     if (!v) throw bad('No encontrada', 404);
     if (v.status !== 'abierta') throw bad('Ya cerrada', 409);
@@ -65,6 +58,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     db.prepare("UPDATE inspections SET status='completa', completed_at=datetime('now'), notes=COALESCE(?,notes), odometer=COALESCE(?,odometer) WHERE id=?")
       .run(String(req.body?.notes ?? '').slice(0, 1000) || null, Number.isInteger(req.body?.odometer) ? req.body.odometer : null, v.id);
     if (Number.isInteger(req.body?.odometer)) db.prepare('UPDATE units SET odometer=? WHERE id=?').run(req.body.odometer, v.unit_id);
+    audit(req, 'cerrar_inspeccion', 'inspection', v.id);
     res.json({ ok: true });
   }));
 
@@ -75,7 +69,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
 
   // ---- Centros de servicio, agenda y actas ----
   r.get('/service-centers', wrap((req, res) => res.json(db.prepare('SELECT * FROM service_centers ORDER BY name').all())));
-  r.post('/service-centers', wrap((req, res) => {
+  r.post('/service-centers', SV, wrap((req, res) => {
     const b = req.body || {};
     if (!String(b.name || '').trim() || !String(b.city || '').trim() || !String(b.address || '').trim()) throw bad('Nombre, ciudad y dirección requeridos');
     const id = db.prepare('INSERT INTO service_centers (name,city,address,phone,capacity) VALUES (?,?,?,?,?)')
@@ -83,19 +77,19 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     res.status(201).json({ id: Number(id) });
   }));
 
-  r.get('/appointments', wrap((req, res) => res.json(db.prepare(
+  r.get('/appointments', allow('servicio', 'analista'), wrap((req, res) => res.json(db.prepare(
     `SELECT p.*, sc.name center, a.full_name, u.plate, h.id act_id FROM appointments p
      JOIN service_centers sc ON sc.id=p.center_id JOIN contracts c ON c.id=p.contract_id JOIN applications a ON a.id=c.application_id
      JOIN units u ON u.id=c.unit_id LEFT JOIN handover_acts h ON h.appointment_id=p.id ORDER BY p.scheduled_at DESC`).all())));
 
-  r.patch('/appointments/:id', wrap((req, res) => {
+  r.patch('/appointments/:id', SV, wrap((req, res) => {
     if (!['programada', 'en_taller', 'cancelada'].includes(req.body?.status)) throw bad('Estado inválido');
     const x = db.prepare("UPDATE appointments SET status=? WHERE id=? AND status<>'completada'").run(req.body.status, Number(req.params.id));
     if (!x.changes) throw bad('No encontrada o ya completada', 404);
     res.json({ ok: true });
   }));
 
-  r.post('/appointments/:id/act', wrap((req, res) => {
+  r.post('/appointments/:id/act', SV, wrap((req, res) => {
     const p = db.prepare('SELECT p.*, c.unit_id FROM appointments p JOIN contracts c ON c.id=p.contract_id WHERE p.id=?').get(Number(req.params.id));
     if (!p) throw bad('Cita no encontrada', 404);
     if (p.status === 'cancelada') throw bad('Cita cancelada', 409);
@@ -113,6 +107,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
         String(b.observations ?? '').slice(0, 2000) || null, String(b.deliveredBy || who(req)).slice(0, 80), String(b.receivedBy ?? '').slice(0, 80) || null).lastInsertRowid;
       db.prepare("UPDATE appointments SET status='completada' WHERE id=?").run(p.id);
       if (out != null) db.prepare('UPDATE units SET odometer=MAX(odometer,?) WHERE id=?').run(out, p.unit_id);
+      audit(req, 'crear_acta', 'act', id, `cita ${p.id}`);
       res.status(201).json({ id: Number(id) });
     } catch (e) { if (/UNIQUE/.test(e.message)) throw bad('La cita ya tiene acta', 409); throw e; }
   }));

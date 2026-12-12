@@ -1,7 +1,7 @@
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Admin · Rent-atoo</title><link rel="stylesheet" href="style.css"></head><body>
-<header><b>⚡ Rent-atoo · Admin</b><span><a href="inspeccion.html">Inspección (tablet)</a><a href="/">Sitio</a></span></header>
-<section id="login"><div class="card" style="max-width:420px"><label>Token de administrador</label><input id="tok" type="password"><label>Tu nombre (auditoría)</label><input id="nm"><br><br><button id="go">Entrar</button><div class="msg err" id="m"></div></div></section>
-<div id="main" hidden><div class="tabs"><button data-t="sol" class="on">Solicitudes</button><button data-t="flota">Flota y contratos</button><button data-t="serv">Servicio y actas</button><button data-t="insp">Evidencia por unidad</button></div>
-<section id="t-sol"></section><section id="t-flota" hidden></section><section id="t-serv" hidden></section><section id="t-insp" hidden></section></div>
+<header><b>⚡ Rent-atoo · Admin</b><span><span id="me" class="small"></span><a href="inspeccion.html">Inspección (tablet)</a><a href="#" id="out">Salir</a><a href="/">Sitio</a></span></header>
+<section id="login"><div class="card" style="max-width:420px"><label>Correo</label><input id="em" type="email" autocomplete="username"><label>Contraseña</label><input id="pw" type="password" autocomplete="current-password"><br><br><button id="go">Entrar</button><div class="msg err" id="m"></div></div></section>
+<div id="main" hidden><div class="tabs"><button data-t="sol" class="on">Solicitudes</button><button data-t="flota">Flota y contratos</button><button data-t="serv">Servicio y actas</button><button data-t="insp">Evidencia por unidad</button><button data-t="users">Usuarios</button><button data-t="audit">Auditoría</button></div>
+<section id="t-sol"></section><section id="t-flota" hidden></section><section id="t-serv" hidden></section><section id="t-insp" hidden></section><section id="t-users" hidden></section><section id="t-audit" hidden></section></div>
 <script type="module" src="admin.js"></script></body></html>
