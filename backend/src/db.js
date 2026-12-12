@@ -118,6 +118,9 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_months', 'INTEGER');
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
   addCol('consents', 'envelope_id', 'TEXT');
+  addCol('signatures', 'kind', "TEXT NOT NULL DEFAULT 'autorizaciones'");
+  addCol('signatures', 'contract_id', 'INTEGER');
+  addCol('contracts', 'signed_at', 'TEXT');
   addCol('files', 'enc', 'INTEGER NOT NULL DEFAULT 0');
   addCol('ledger', 'category', "TEXT NOT NULL DEFAULT 'renta'");
   seed(db);

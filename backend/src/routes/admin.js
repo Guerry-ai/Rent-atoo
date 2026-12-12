@@ -115,8 +115,12 @@ export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
     } catch (e) { db.exec('ROLLBACK'); throw e; }
   }));
 
+  r.get('/contracts/:id/documents', AN, wrap((req, res) => {
+    audit(req, 'ver_documentos_contrato', 'contract', req.params.id);
+    res.json(db.prepare("SELECT id,kind FROM files WHERE owner_type='contract' AND owner_id=?").all(Number(req.params.id)).map((f) => ({ kind: f.kind, url: fileUrl(f.id) })));
+  }));
   r.get('/contracts', AN, wrap((req, res) => res.json(db.prepare(
-    `SELECT c.id,c.start_date,c.status,c.weekly_payment,a.full_name,a.phone,u.plate,u.id unit_id FROM contracts c
+    `SELECT c.id,c.start_date,c.status,c.weekly_payment,c.signed_at,a.full_name,a.phone,u.plate,u.id unit_id FROM contracts c
      JOIN applications a ON a.id=c.application_id JOIN units u ON u.id=c.unit_id ORDER BY c.id DESC`).all())));
 
   // Ejercer la opción de compra: requiere canon pagado en su totalidad y sin mora; genera las cuotas mensuales.

@@ -23,6 +23,8 @@ npm test
 |---|---|---|
 | Catálogo y simulador | `/` | Canon semanal, valor comercial y opciones de compra (ver reglas comerciales) |
 | Solicitud (KYC) | `aplicar.html` | Asistente por pasos con avance guardado: datos y licencia, cédula + selfie, score de apps (captura por plataforma), domicilio (selfie con nomenclatura + GPS + contrato/tradición), parqueadero (GPS + foto), línea celular a su nombre, 2+ referencias comerciales, otros vehículos, 7 autorizaciones (Ley 1581/1266) y declaración bajo juramento, **firmadas electrónicamente con DocuSign** (un PDF único; se guarda el firmado y el certificado de finalización, cifrados) |
+| Documentos | `aplicar.html` | Cada documento se puede **subir** (imagen/PDF) o **fotografiar con la cámara integrada** (guía de encuadre y aviso de imagen oscura/borrosa): cédula y licencia por **frente y reverso**, selfies, soportes y documentos adicionales; paso final de revisión con miniaturas |
+| Contrato | `aplicar.html`, `portal.html` | **Modelo de contrato descargable** (público por vehículo, y prefilled con los datos del solicitante). Tras aprobarse, el contrato definitivo se firma con DocuSign desde el portal (arrendatario embebido + contrafirma de la empresa por correo si `COMPANY_SIGNER_EMAIL`); no se puede entregar el vehículo (inspección de salida) sin contrato firmado |
 | Verificaciones | `admin.html` | 5 externas (antecedentes judiciales Policía, Contraloría, Procuraduría, SIMIT, DataCrédito) + 6 manuales; la aprobación se bloquea con verificaciones pendientes/hallazgos salvo `override` justificado |
 | Contrato y estado de cuenta | `portal.html` | Cargos semanales, abonos acumulados, saldo vencido, % de propiedad |
 | Pagos | `portal.html` | Wompi (checkout con PSE/tarjeta/Nequi). Webhook `POST /api/webhooks/wompi` con verificación de checksum, monto e idempotencia |
@@ -42,13 +44,13 @@ npm test
 ## Firma electrónica (DocuSign)
 Flujo: el solicitante acepta cada autorización → el backend genera el PDF y crea el sobre (firma embebida, `clientUserId`) → redirige a DocuSign → al volver, el backend **consulta a DocuSign** que el sobre esté `completed` (no confía en la URL), descarga el PDF firmado y el certificado, registra los consentimientos con el `envelopeId` y envía la solicitud. El webhook de Connect (`POST /api/webhooks/docusign`, HMAC obligatorio) hace lo mismo si el usuario cierra el navegador.
 
-Configuración (JWT Grant): `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOCUSIGN_ACCOUNT_ID`, `DOCUSIGN_PRIVATE_KEY` (PEM RSA; `\n` permitido), `DOCUSIGN_CONNECT_HMAC_KEY`; sandbox por defecto (`DOCUSIGN_AUTH_HOST=account-d.docusign.com`, `DOCUSIGN_BASE_URL=https://demo.docusign.net/restapi`); en producción `account.docusign.com` y el `base_uri` de la cuenta. Hay que otorgar el consentimiento de impersonación una vez, activar Connect con HMAC y apuntarlo a `<BASE_URL>/api/webhooks/docusign`. `DOCUSIGN_SIMULATE=1` simula la firma **solo en desarrollo** (el panel la marca como SIMULADA). Sin configuración ni simulación, la solicitud no puede enviarse.
+Configuración (JWT Grant): `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOCUSIGN_ACCOUNT_ID`, `DOCUSIGN_PRIVATE_KEY` (PEM RSA; `\n` permitido), `DOCUSIGN_CONNECT_HMAC_KEY`; datos del contrato: `COMPANY_REP_NAME`, `COMPANY_ADDRESS`, `COMPANY_SIGNER_EMAIL`; sandbox por defecto (`DOCUSIGN_AUTH_HOST=account-d.docusign.com`, `DOCUSIGN_BASE_URL=https://demo.docusign.net/restapi`); en producción `account.docusign.com` y el `base_uri` de la cuenta. Hay que otorgar el consentimiento de impersonación una vez, activar Connect con HMAC y apuntarlo a `<BASE_URL>/api/webhooks/docusign`. `DOCUSIGN_SIMULATE=1` simula la firma **solo en desarrollo** (el panel la marca como SIMULADA). Sin configuración ni simulación, la solicitud no puede enviarse.
 
 ## Pendientes (requieren credenciales, contratos o datos externos)
 - **Wompi:** llaves y URL de eventos.
 - **DocuSign:** credenciales de la cuenta, consentimiento JWT y Connect con HMAC (la integración está probada contra un DocuSign simulado, no contra el servicio real).
 - **Verificaciones externas** (Policía, Contraloría, Procuraduría, SIMIT, DataCrédito): convenio/proveedor; integrar en `backend/src/providers.js`. Hoy se registran manualmente.
-- **Revisión legal** de `backend/src/legal.js`, plazos de retención y tasa frente a usura.
+- **Revisión legal** de `backend/src/legal.js` y del **modelo de contrato** (`backend/src/contract-pdf.js`, con cláusulas entre corchetes por definir: seguros, número de semanas de mora, domicilio contractual), plazos de retención y tasa frente a usura.
 - **Datos oficiales** de especificaciones técnicas y plan de mantenimiento.
 
 ## Límites actuales

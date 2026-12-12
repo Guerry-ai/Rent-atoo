@@ -14,6 +14,7 @@ import { makeProvider } from './providers.js';
 import { runRetention } from './retention.js';
 import { makeDocusign } from './docusign.js';
 import { docusignWebhook } from './signing.js';
+import { buildContractPdf } from './contract-pdf.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const vehicleOut = (v) => v && { ...v, features: JSON.parse(v.features || '[]'), active: !!v.active };
@@ -26,7 +27,8 @@ export function loadConfig(o = {}) {
   return { uploadDir: e.UPLOAD_DIR || 'data/uploads', fileKey: parseKey(e.FILE_ENC_KEY), urlSecret: e.URL_SECRET || crypto.randomBytes(32).toString('hex'),
     retention: { draftDays: Number(e.RETENTION_DRAFT_DAYS) || 30, rejectedDays: Number(e.RETENTION_REJECTED_DAYS) || 180 }, currency: 'COP', minAge: 21,
     baseUrl: e.BASE_URL || `http://localhost:${e.PORT || 3000}`,
-    company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]' },
+    company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]',
+      repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' }, ...o, wompi,
     docusign: { integrationKey: e.DOCUSIGN_INTEGRATION_KEY, userId: e.DOCUSIGN_USER_ID, accountId: e.DOCUSIGN_ACCOUNT_ID, hmacKey: e.DOCUSIGN_CONNECT_HMAC_KEY,
       privateKey: e.DOCUSIGN_PRIVATE_KEY ? e.DOCUSIGN_PRIVATE_KEY.replace(/\\n/g, '\n') : undefined,
@@ -92,6 +94,14 @@ export function createApp(db, opts = {}) {
       purchase: purchaseOffer({ commercialValue: v.price, discountPct: v.discount_pct, ea: v.purchase_ea }) });
   }));
 
+  const sendPdf = (res, buf, name) => { res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${name}"`, 'Cache-Control': 'no-store' }); res.send(buf); };
+  app.get('/api/contract-model/:vehicle', wrap(async (req, res) => {
+    const v = db.prepare('SELECT * FROM vehicles WHERE (slug=? OR id=?) AND active=1').get(req.params.vehicle, Number(req.params.vehicle) || 0);
+    if (!v) throw bad('Vehículo no encontrado', 404);
+    sendPdf(res, await buildContractPdf({ company: cfg.company, model: true, vehicle: v,
+      terms: { price: v.price, weeklyRent: v.weekly_rent, weeks: v.rent_weeks, discountPct: v.discount_pct, ea: v.purchase_ea } }), `modelo-contrato-${v.slug}.pdf`);
+  }));
+  ctx.sendPdf = sendPdf;
   app.use('/api', applicantRoutes(ctx));
   app.use('/api/webhooks/docusign', docusignWebhook(ctx));
   app.use('/api/webhooks', webhookRoute(ctx));

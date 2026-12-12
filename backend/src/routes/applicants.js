@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import { legalTexts, LEGAL_VERSION } from '../legal.js';
 import { startSigning, finalizeSigning } from '../signing.js';
+import { buildContractPdf } from '../contract-pdf.js';
 import { bad, wrap, sha256, newToken, safeEq, limiter } from '../lib.js';
 
-const APP_KINDS = ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'score_app', 'selfie_domicilio',
-  'soporte_vivienda', 'parqueadero_foto', 'soporte_celular'];
-const REQUIRED_FILES = ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'score_app', 'selfie_domicilio',
+const APP_KINDS = ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'licencia_reverso', 'score_app', 'selfie_domicilio',
+  'soporte_vivienda', 'parqueadero_foto', 'soporte_celular', 'otro'];
+const REQUIRED_FILES = ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'licencia_reverso', 'score_app', 'selfie_domicilio',
   'soporte_vivienda', 'parqueadero_foto', 'soporte_celular'];
 const GEO_KINDS = ['selfie_domicilio', 'parqueadero_foto'];
 const REQUIRED_SECTIONS = ['personal', 'apps', 'domicilio', 'parqueadero', 'celular', 'vehiculos'];
@@ -124,6 +125,7 @@ export function applicantRoutes(ctx) {
   const editable = (req) => { if (req.appRow.status !== 'borrador') throw bad('La solicitud ya fue enviada', 409); };
   const filesOf = (id) => db.prepare("SELECT id,kind,mime,meta,created_at FROM files WHERE owner_type='application' AND owner_id=?").all(id)
     .map((f) => ({ ...f, meta: JSON.parse(f.meta) }));
+  const withUrls = (list) => list.map((f) => ({ ...f, url: fileUrl(f.id) }));
   const missing = (a) => {
     const d = JSON.parse(a.data), kinds = new Set(filesOf(a.id).map((f) => f.kind));
     return { sections: REQUIRED_SECTIONS.filter((s) => !d[s]), files: REQUIRED_FILES.filter((k) => !kinds.has(k)) };
@@ -132,7 +134,7 @@ export function applicantRoutes(ctx) {
   r.get('/applications/:id', own, wrap((req, res) => {
     const a = req.appRow, v = db.prepare('SELECT slug,brand,model FROM vehicles WHERE id=?').get(a.vehicle_id);
     res.json({ id: a.id, status: a.status, vehicle: v, weeks: a.weeks, weeklyRent: a.weekly_payment, commercialValue: a.price, discountPct: a.discount_pct, purchaseEa: a.annual_rate,
-      data: JSON.parse(a.data), files: filesOf(a.id), missing: missing(a), signingAvailable: ds.available,
+      data: JSON.parse(a.data), files: withUrls(filesOf(a.id)), missing: missing(a), signingAvailable: ds.available,
       signature: db.prepare('SELECT envelope_id envelopeId, status FROM signatures WHERE application_id=? ORDER BY id DESC').get(a.id) || null });
   }));
 
@@ -162,11 +164,30 @@ export function applicantRoutes(ctx) {
       meta.platform = ['uber', 'didi', 'indrive', 'cabify', 'beat', 'otra'].includes(req.body.platform) ? req.body.platform : null;
       if (!meta.platform) { uploader.discard(req.file); throw bad('Plataforma requerida'); }
     }
-    const stored = await uploader.store(req.file, kind.startsWith('soporte') ? ['image', 'pdf'] : ['image']);
-    for (const old of filesOf(req.appRow.id).filter((f) => f.kind === kind && (kind !== 'score_app' || f.meta.platform === meta.platform))) removeFile(old.id);
+    if (kind === 'otro') {
+      if (filesOf(req.appRow.id).filter((f) => f.kind === 'otro').length >= 10) { uploader.discard(req.file); throw bad('Máximo 10 documentos adicionales'); }
+      meta.label = String(req.body.label || '').trim().slice(0, 80) || null;
+    }
+    const stored = await uploader.store(req.file, kind.startsWith('soporte') || kind === 'otro' ? ['image', 'pdf'] : ['image']);
+    if (kind !== 'otro') for (const old of filesOf(req.appRow.id).filter((f) => f.kind === kind && (kind !== 'score_app' || f.meta.platform === meta.platform))) removeFile(old.id);
     meta.clientTime = String(req.body.capturedAt || '').slice(0, 40) || null;
     const fid = saveFile({ ownerType: 'application', ownerId: req.appRow.id, kind, stored, meta });
     res.status(201).json({ id: fid, kind, meta });
+  }));
+
+  r.delete('/applications/:id/files/:fid', own, wrap((req, res) => {
+    editable(req);
+    const f = filesOf(req.appRow.id).find((x) => x.id === Number(req.params.fid));
+    if (!f) throw bad('Archivo no encontrado', 404);
+    removeFile(f.id); res.json({ ok: true });
+  }));
+
+  // Modelo de contrato con los datos del solicitante (informativo; el contrato real se firma con DocuSign tras la aprobación).
+  r.get('/applications/:id/contract-model', own, wrap(async (req, res) => {
+    const a = req.appRow, d = JSON.parse(a.data), p = d.personal || {}, v = db.prepare('SELECT brand,model,slug FROM vehicles WHERE id=?').get(a.vehicle_id);
+    ctx.sendPdf(res, await buildContractPdf({ company: cfg.company, model: true, vehicle: v,
+      terms: { price: a.price, weeklyRent: a.weekly_payment, weeks: a.weeks, discountPct: a.discount_pct, ea: a.annual_rate },
+      applicant: { fullName: p.fullName, docType: p.docType, docNumber: p.docNumber, address: d.domicilio?.address, phone: p.phone, email: p.email } }), `modelo-contrato-${v.slug}.pdf`);
   }));
 
   // 1) Valida que el expediente esté completo y abre la firma de autorizaciones en DocuSign.

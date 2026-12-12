@@ -25,6 +25,8 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
     if (!['entrada', 'salida'].includes(b.kind)) throw bad('Tipo debe ser entrada o salida');
     const contract = b.contractId ? db.prepare('SELECT id FROM contracts WHERE id=? AND unit_id=?').get(Number(b.contractId), u.id) : null;
     if (b.contractId && !contract) throw bad('Contrato no corresponde a la unidad');
+    if (b.kind === 'salida' && contract && !db.prepare('SELECT signed_at FROM contracts WHERE id=?').get(contract.id).signed_at)
+      throw bad('El contrato debe estar firmado con DocuSign antes de entregar el vehículo', 409);
     const id = db.prepare('INSERT INTO inspections (unit_id,contract_id,kind,odometer,notes,inspector) VALUES (?,?,?,?,?,?)')
       .run(u.id, contract?.id ?? null, b.kind, Number.isInteger(b.odometer) ? b.odometer : null, String(b.notes ?? '').slice(0, 1000) || null, who(req)).lastInsertRowid;
     audit(req, 'abrir_inspeccion', 'inspection', id, `${b.kind} unidad ${u.id}`);

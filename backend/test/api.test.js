@@ -41,7 +41,8 @@ const dsSrv = http.createServer((req, res) => {
 const dsPort = dsSrv.address().port;
 const DS = { integrationKey: 'ik', userId: 'uid', accountId: 'acc', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }), hmacKey: 'hmac-secret',
   authHost: `localhost:${dsPort}`, authScheme: 'http', baseUrl: `http://localhost:${dsPort}/restapi` };
-const application = createApp(db, { uploadDir: dir, wompi, minAge: 21, fileKey: crypto.randomBytes(32), docusign: DS, baseUrl: 'http://app.test' });
+const application = createApp(db, { uploadDir: dir, wompi, minAge: 21, fileKey: crypto.randomBytes(32), docusign: DS, baseUrl: 'http://app.test',
+  company: { name: 'ACME SAS', nit: '900123456', email: 'habeas@acme.co', repName: 'Rep Legal', signerEmail: 'rep@acme.co' } });
 const srv = application.listen(0);
 const base = `http://localhost:${srv.address().port}`;
 test.after(() => { srv.close(); dsSrv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -110,10 +111,22 @@ test('onboarding completo: validaciones, archivos y envío', async () => {
   const f = (kind, extra = {}) => upload(`/api/applications/${appId}/files`, PNG, { kind, ...extra }, H());
   assert.equal((await upload(`/api/applications/${appId}/files`, Buffer.from('<?php evil'), { kind: 'cedula_frente' }, H())).s, 400); // firma inválida
   assert.equal((await f('selfie_domicilio')).s, 400); // sin GPS
-  for (const k of ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'soporte_vivienda', 'soporte_celular']) assert.equal((await f(k)).s, 201, k);
+  for (const k of ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'licencia_reverso', 'soporte_vivienda', 'soporte_celular']) assert.equal((await f(k)).s, 201, k);
   assert.equal((await f('selfie_domicilio', { lat: 4.65, lng: -74.07 })).s, 201);
   assert.equal((await f('parqueadero_foto', { lat: 4.65, lng: -74.07 })).s, 201);
 
+  // Documentos adicionales, vista previa propia y modelo de contrato descargable
+  assert.equal((await upload(`/api/applications/${appId}/files`, PNG, { kind: 'otro', label: 'Certificado laboral' }, H())).s, 201);
+  const mine = (await call('GET', `/api/applications/${appId}`, null, H())).b;
+  assert.ok(mine.files.every((x) => x.url.startsWith('/api/files/'))); assert.equal(mine.files.filter((x) => x.kind === 'otro').length, 1);
+  const extra = mine.files.find((x) => x.kind === 'otro');
+  assert.equal((await call('DELETE', `/api/applications/${appId}/files/${extra.id}`, null, H())).s, 200);
+  assert.equal((await call('GET', `/api/applications/${appId}`, null, H())).b.files.filter((x) => x.kind === 'otro').length, 0);
+  const model = await fetch(base + `/api/applications/${appId}/contract-model`, { headers: H() });
+  assert.equal(model.status, 200); assert.equal(model.headers.get('content-type'), 'application/pdf');
+  assert.equal(Buffer.from(await model.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const pub = await fetch(base + '/api/contract-model/aeolus-l7'); assert.equal(pub.status, 200);
+  assert.equal((await fetch(base + '/api/contract-model/nope')).status, 404);
   const sign = (b) => call('POST', `/api/applications/${appId}/signature`, b, H());
   const legal = (await call('GET', '/api/legal')).b.consents.map((c) => c.id);
   assert.equal((await sign({ consents: legal })).s, 400); // falta score_app
@@ -215,6 +228,26 @@ test('mantenimiento: agenda, acta y firma', async () => {
 
 test('inspección: evidencia completa obligatoria y comparación', async () => {
   const unitId = 1, H2 = { ...A };
+  // No se entrega el vehículo sin contrato firmado con DocuSign (arrendatario + contrafirma de la empresa)
+  assert.equal((await call('POST', '/api/admin/inspections', { unitId, contractId: contract.contractId, kind: 'salida' }, A)).s, 409);
+  const P = { 'x-portal': contract.portalToken };
+  assert.equal((await call('GET', '/api/portal/contract', null, P)).b.canSign, true);
+  const cpdf = await fetch(base + '/api/portal/contract/pdf', { headers: P }); assert.equal(cpdf.status, 200);
+  assert.equal(Buffer.from(await cpdf.arrayBuffer()).subarray(0, 4).toString(), '%PDF');
+  const cs = await call('POST', '/api/portal/contract/signature', null, P);
+  assert.equal(cs.s, 200, JSON.stringify(cs.b));
+  const cenv = dsState.envelopes.at(-1), sg = cenv.recipients.signers;
+  assert.equal(sg.length, 2); assert.equal(sg[0].clientUserId, `ctr-${contract.contractId}`); assert.equal(sg[0].tabs.signHereTabs[0].anchorString, '/firma_arrendatario/');
+  assert.equal(sg[1].email, 'rep@acme.co'); assert.equal(sg[1].clientUserId, undefined); assert.equal(sg[1].routingOrder, '2'); assert.equal(sg[1].tabs.signHereTabs[0].anchorString, '/firma_arrendador/');
+  assert.equal(dsState.views.at(-1).returnUrl, 'http://app.test/portal.html?contract=1');
+  assert.equal((await call('POST', '/api/portal/contract/finalize', null, P)).s, 409); // faltan firmas
+  dsState.status = 'completed';
+  assert.equal((await call('POST', '/api/portal/contract/finalize', null, P)).b.signed, true);
+  assert.equal((await call('POST', '/api/portal/contract/signature', null, P)).s, 409); // ya firmado
+  const cinfo = (await call('GET', '/api/portal/contract', null, P)).b;
+  assert.ok(cinfo.signedAt); assert.deepEqual(cinfo.files.map((x) => x.kind).sort(), ['contrato_certificado', 'contrato_firmado']);
+  const adocs = (await call('GET', `/api/admin/contracts/${contract.contractId}/documents`, null, A)).b; assert.equal(adocs.length, 2);
+  assert.ok((await call('GET', '/api/admin/contracts', null, A)).b[0].signed_at);
   const ins = await call('POST', '/api/admin/inspections', { unitId, contractId: contract.contractId, kind: 'salida', odometer: 5 }, A);
   assert.equal(ins.s, 201);
   assert.equal((await call('POST', `/api/admin/inspections/${ins.b.id}/complete`, {}, A)).s, 400);
@@ -316,7 +349,7 @@ test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', 
   await sec('parqueadero', { type: 'propio', address: 'Cl 1 # 2-3', lat: 3.4, lng: -76.5 });
   await sec('celular', { carrier: 'Tigo', plan: 'pospago', ownName: true, references: [{ name: 'A B', company: 'X', relationship: 'Cliente', phone: '3115550001' }, { name: 'C D', company: 'Y', relationship: 'Cliente', phone: '3115550002' }] });
   await sec('vehiculos', { hasOtherVehicles: false });
-  for (const [kind, x] of [['cedula_frente'], ['cedula_reverso'], ['selfie_identidad'], ['licencia'], ['soporte_vivienda'], ['soporte_celular'], ['score_app', { platform: 'didi' }], ['selfie_domicilio', { lat: 3.4, lng: -76.5 }], ['parqueadero_foto', { lat: 3.4, lng: -76.5 }]])
+  for (const [kind, x] of [['cedula_frente'], ['cedula_reverso'], ['selfie_identidad'], ['licencia'], ['licencia_reverso'], ['soporte_vivienda'], ['soporte_celular'], ['score_app', { platform: 'didi' }], ['selfie_domicilio', { lat: 3.4, lng: -76.5 }], ['parqueadero_foto', { lat: 3.4, lng: -76.5 }]])
     assert.equal((await upload(`/api/applications/${mk.id}/files`, PNG, { kind, ...(x || {}) }, Hh)).s, 201, kind);
   const legal = (await call('GET', '/api/legal')).b.consents.map((c) => c.id);
   assert.equal((await call('POST', `/api/applications/${mk.id}/signature`, { consents: legal }, Hh)).s, 200);

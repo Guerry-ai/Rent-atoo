@@ -35,14 +35,15 @@ export function makeDocusign(c) {
   return {
     enabled, simulate, available: enabled || simulate,
 
-    async createEnvelope({ pdf, name, signer, clientUserId, subject, webhookUrl }) {
+    // signers: [{ email, name, recipientId, routingOrder, clientUserId?, sign: '/ancla/', date: '/ancla/' }]
+    // clientUserId => firma embebida en nuestra app; sin él, DocuSign envía el correo de firma remota.
+    async createEnvelope({ pdf, name, signers, subject, webhookUrl }) {
       if (simulate) { const id = `SIM-${crypto.randomUUID()}`; sim.set(id, { pdf }); return id; }
       const j = await call('POST', '/envelopes', { body: {
         emailSubject: subject, status: 'sent',
         documents: [{ documentBase64: pdf.toString('base64'), name, fileExtension: 'pdf', documentId: '1' }],
-        recipients: { signers: [{ email: signer.email, name: signer.name, recipientId: '1', routingOrder: '1', clientUserId,
-          tabs: { signHereTabs: [{ anchorString: '/firma_solicitante/', anchorUnits: 'pixels', anchorYOffset: '0', anchorXOffset: '0' }],
-            dateSignedTabs: [{ anchorString: '/fecha_firma/', anchorUnits: 'pixels' }] } }] },
+        recipients: { signers: signers.map((x) => ({ email: x.email, name: x.name, recipientId: String(x.recipientId), routingOrder: String(x.routingOrder), ...(x.clientUserId ? { clientUserId: x.clientUserId } : {}),
+          tabs: { signHereTabs: [{ anchorString: x.sign, anchorUnits: 'pixels', anchorYOffset: '0', anchorXOffset: '0' }], dateSignedTabs: [{ anchorString: x.date, anchorUnits: 'pixels' }] } })) },
         eventNotification: { url: webhookUrl, loggingEnabled: 'true', requireAcknowledgment: 'true', includeHMAC: 'true',
           envelopeEvents: ['completed', 'declined', 'voided'].map((s) => ({ envelopeEventStatusCode: s })) } } });
       return j.envelopeId;

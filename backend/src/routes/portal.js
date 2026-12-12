@@ -4,6 +4,8 @@ import { bad, wrap, sha256, safeEq, newToken } from '../lib.js';
 import { statement, creditPayment, today } from '../finance.js';
 import { inspectionView } from './fleet.js';
 import { actView } from '../acts.js';
+import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
+import { buildContractPdf } from '../contract-pdf.js';
 
 // Programación anual de mantenimiento a partir del plan y la fecha de inicio del contrato.
 export function maintenanceSchedule(db, contract) {
@@ -31,7 +33,8 @@ function wompiUrl(cfg, p) {
   return `${w.checkoutUrl}?${q}`;
 }
 
-export function portalRoutes({ db, cfg, fileUrl }) {
+export function portalRoutes(ctx) {
+  const { db, cfg, fileUrl, ds } = ctx;
   const r = Router();
   r.use(wrap((req, res, next) => {
     const [id, tok] = String(req.get('x-portal') || '').split('.');
@@ -39,6 +42,17 @@ export function portalRoutes({ db, cfg, fileUrl }) {
     if (!c || !safeEq(sha256(tok || ''), c.token_hash)) throw bad('Acceso no válido', 401);
     req.contract = c; next();
   }));
+
+  // ---- Contrato: descarga para revisión y firma con DocuSign ----
+  r.get('/contract', wrap((req, res) => {
+    const c = db.prepare('SELECT signed_at FROM contracts WHERE id=?').get(req.contract.id);
+    const sig = db.prepare("SELECT status,envelope_id,completed_at FROM signatures WHERE contract_id=? AND kind='contrato' ORDER BY id DESC").get(req.contract.id);
+    const files = db.prepare("SELECT id,kind FROM files WHERE owner_type='contract' AND owner_id=?").all(req.contract.id).map((f) => ({ kind: f.kind, url: fileUrl(f.id) }));
+    res.json({ signedAt: c.signed_at, signature: sig || null, files, canSign: ds.available && !c.signed_at });
+  }));
+  r.get('/contract/pdf', wrap(async (req, res) => ctx.sendPdf(res, await buildContractPdf(contractData(db, cfg, req.contract.id).args), 'contrato.pdf')));
+  r.post('/contract/signature', wrap(async (req, res) => res.json(await startContractSigning(ctx, req.contract.id, { ip: req.ip, userAgent: req.get('user-agent') }))));
+  r.post('/contract/finalize', wrap(async (req, res) => res.json(await finalizeContractSigning(ctx, req.contract.id))));
 
   r.get('/statement', wrap((req, res) => {
     const c = req.contract, extra = db.prepare(`SELECT a.full_name, u.plate, v.brand, v.model FROM contracts c JOIN applications a ON a.id=c.application_id

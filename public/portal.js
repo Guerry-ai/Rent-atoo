@@ -35,6 +35,25 @@ async function cuenta() {
   };
 }
 
+async function pdfOpen(path, name) {
+  const r = await fetch('/api/portal' + path, { headers: H() }); if (!r.ok) throw new Error('No se pudo descargar el documento');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = name; a.click();
+}
+
+async function contrato(msg) {
+  const c = await P('/contract'), sig = c.signature;
+  $('#t-contrato').innerHTML = `<div class="card" style="max-width:640px"><h3>Contrato de arrendamiento con opción de compra</h3>
+    ${msg ? `<p class="err">${esc(msg)}</p>` : ''}
+    ${c.signedAt ? `<p class="ok">✅ Contrato firmado electrónicamente (${esc(c.signedAt)}).</p>` : `<p>Revisa el contrato y fírmalo con DocuSign. ${sig?.status === 'enviado' ? 'Tienes una firma en curso.' : ''}</p>`}
+    <button class="ghost" id="cpdf">📄 ${c.signedAt ? 'Descargar contrato (vista previa)' : 'Descargar contrato para revisión'}</button>
+    ${c.canSign ? ' <button id="csign">Firmar con DocuSign</button>' : ''}
+    ${c.files.map((f) => `<p><a href="${f.url}" target="_blank">${f.kind === 'contrato_firmado' ? 'Contrato firmado (PDF)' : 'Certificado de finalización DocuSign'}</a></p>`).join('')}
+    <div class="msg err" id="cm"></div></div>`;
+  $('#cpdf').onclick = () => pdfOpen('/contract/pdf', 'contrato.pdf').catch((e) => { $('#cm').textContent = e.message; });
+  if ($('#csign')) $('#csign').onclick = async () => { try { location.href = (await P('/contract/signature', { method: 'POST' })).signingUrl; } catch (e) { $('#cm').textContent = e.message; } };
+  return c;
+}
+
 async function mant() {
   const m = await P('/maintenance'), pill = { realizado: 'ok', vencido: 'bad', pendiente: 'warn' };
   $('#t-mant').innerHTML = `<div class="two"><div><h3>Programación anual</h3>${m.schedule.map((y) => `<div class="card" style="margin-bottom:12px"><h4>Año ${y.year}</h4>${y.items.map((i) =>
@@ -64,6 +83,14 @@ async function insp() {
 
 async function start() {
   try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); actas(); insp();
+    let cmsg = '';
+    if (q.get('contract')) {
+      history.replaceState(null, '', location.pathname);
+      try { await P('/contract/finalize', { method: 'POST' }); } catch (e) { cmsg = e.message; }
+      document.querySelector('[data-t=contrato]').click();
+    }
+    const c = await contrato(cmsg);
+    if (!c.signedAt && c.canSign) document.querySelector('[data-t=contrato]').textContent = 'Contrato ⚠ por firmar';
     if (q.get('paid')) $('#t-cuenta').insertAdjacentHTML('afterbegin', '<p class="ok" style="padding:0 5vw">Procesando tu pago… se reflejará en tu estado de cuenta al confirmarse.</p>'); }
   catch (e) { $('#gate').style.display = 'block'; $('#app').hidden = true; if (code) $('#gerr').textContent = e.message; }
 }

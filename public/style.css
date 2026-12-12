@@ -36,3 +36,4 @@ footer{padding:24px 5vw;color:var(--mut);font-size:.8rem}
 .neg{color:#ff7b7b}.small{font-size:.85rem;color:var(--mut)}
 @media print{body{background:#fff;color:#000}.noprint{display:none}.card{border:1px solid #999;background:#fff}}
 a{color:var(--acc)}.btn{text-decoration:none}
+.up{flex-wrap:wrap}.up span{flex:1 1 150px;min-width:0}.up button{flex:1 1 120px;padding:10px 8px}

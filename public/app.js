@@ -27,7 +27,7 @@ async function calc() {
   $('cv').textContent = fmt(p.commercialValue); $('dp').textContent = (p.discountPct * 100) + '%'; $('ds').textContent = '− ' + fmt(p.discount); $('pp').textContent = fmt(p.price);
   $('ea').textContent = (p.ea * 100).toFixed(0) + '% E.A.'; $('mr').textContent = (p.monthlyRate * 100).toFixed(3) + '%';
   $('opts').innerHTML = p.options.map((o) => `<div class="row"><span>${o.months} meses</span><b>${fmt(o.monthlyPayment)} / mes</b></div>`).join('');
-  $('apply').href = `aplicar.html?vehicle=${$('veh').value}`;
+  $('apply').href = `aplicar.html?vehicle=${$('veh').value}`; $('model').href = `/api/contract-model/${$('veh').value}`; $('model').target = '_blank';
 }
 
 init();
