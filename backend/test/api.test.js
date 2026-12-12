@@ -162,7 +162,7 @@ test('onboarding completo: validaciones, archivos y envío', async () => {
 test('revisión admin: verificaciones bloquean la aprobación', async () => {
   assert.equal((await call('GET', '/api/admin/applications')).s, 401);
   const d = (await call('GET', `/api/admin/applications/${appId}`, null, A)).b;
-  assert.equal(d.consents.length, 7); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
+  assert.equal(d.consents.length, 8); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
   assert.deepEqual(d.files.filter((f) => f.kind.startsWith('docusign_')).map((f) => f.kind).sort(), ['docusign_certificado', 'docusign_firmado']);
   assert.equal(d.signature.status, 'completado');
   assert.ok(d.files.every((f) => f.url.startsWith('/api/files/')));
@@ -368,7 +368,7 @@ test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', 
   dsState.status = 'completed';
   assert.equal((await hook(good)).status, 200);
   assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'enviada');
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 7);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 8);
 });
 
 test('inventario de repuestos: catálogo, stock, consumo en acta y vista del conductor', async () => {
@@ -721,14 +721,19 @@ test('API de integraciones: claves, telemetría, marketplace y verificación de 
   assert.ok((await call2('GET', '/api/v1/openapi.json')).b.paths['/api/v1/telemetry']);
 
   // telemetría
-  const vin = '1HGBH41JXMN109186', t0 = new Date(Date.now() - 3600e3).toISOString(), t1 = new Date(Date.now() - 1800e3).toISOString();
+  const vin = '1HGBH41JXMN109186';
+  const capp = db.prepare('SELECT c.application_id a FROM contracts c JOIN units u ON u.id=c.unit_id WHERE u.vin=? ORDER BY c.id DESC').get(vin).a;
+  if (!db.prepare("SELECT 1 FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").get(capp)) // pruebas previas de supresión pudieron borrarlas
+    { db.exec('PRAGMA foreign_keys=OFF'); db.prepare("INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name) VALUES (?,'telemetria_antirrobo','v','x','Firmante')").run(capp); db.exec('PRAGMA foreign_keys=ON'); }
+  const t0 = new Date(Date.now() - 3600e3).toISOString(), t1 = new Date(Date.now() - 1800e3).toISOString();
   const body = { vin, readings: [{ ts: t0, odometer: 20000, soc: 80, lat: 4.65, lng: -74.05, speed: 40, charging: false }, { ts: t1, odometer: 20010, soc: 78.5, lat: 4.66, lng: -74.06, faults: ['P0A80'] },
     { ts: t1, soc: 150 }, { ts: 'nope' }, { ts: new Date(Date.now() + 864e5).toISOString() }] };
   assert.equal((await call2('POST', '/api/v1/telemetry', body)).s, 401);
   assert.equal((await call2('POST', '/api/v1/telemetry', body, T(km.key))).s, 403);
   assert.equal((await call2('POST', '/api/v1/telemetry', { ...body, vin: 'NOEXISTE' }, T(kt.key))).s, 404);
   const ing = (await call2('POST', '/api/v1/telemetry', body, T(kt.key))).b;
-  assert.equal(ing.accepted, 2); assert.equal(ing.rejected.length, 3);
+  assert.equal(ing.accepted, 2); assert.equal(ing.rejected.length, 3); assert.equal(ing.locationDropped, 0); // el contrato tiene la autorización antirrobo firmada
+  assert.ok(db.prepare("SELECT 1 FROM consents WHERE consent_id='telemetria_antirrobo'").get());
   assert.equal((await call2('POST', '/api/v1/telemetry', body, T(kt.key))).b.duplicates, 2);
   assert.equal(db.prepare('SELECT odometer FROM units WHERE vin=?').get(vin).odometer, 20010);
   await call2('POST', '/api/v1/telemetry', { vin, readings: [{ ts: new Date(Date.now() - 7200e3).toISOString(), odometer: 100 }] }, T(kt.key));
@@ -770,4 +775,20 @@ test('API de integraciones: claves, telemetría, marketplace y verificación de 
   assert.ok((await call2('GET', '/api/admin/integrations/events?provider=telemetry', null, G)).b.length >= 3);
   assert.equal((await call2('DELETE', `/api/admin/integrations/keys/${kt.id}`, null, A)).s, 200);
   assert.equal((await call2('POST', '/api/v1/telemetry', body, T(kt.key))).s, 401);
+});
+
+test('telemetría antirrobo: sin autorización firmada no se almacena la ubicación y cada consulta queda auditada', async () => {
+  const kt = (await call2('POST', '/api/admin/integrations/keys', { name: 'GW2', scopes: ['telemetry'] }, A)).b, G = { authorization: 'Bearer ' + (await login('ger@ra.co')) };
+  const vin = '1HGBH41JXMN109186', cid2 = db.prepare("SELECT c.application_id a FROM contracts c JOIN units u ON u.id=c.unit_id WHERE u.vin=? ORDER BY c.id DESC").get(vin).a;
+  const saved = db.prepare("SELECT * FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").all(cid2);
+  db.prepare("DELETE FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").run(cid2);
+  const ts = new Date(Date.now() - 600e3).toISOString();
+  const r = (await call2('POST', '/api/v1/telemetry', { vin, readings: [{ ts, soc: 70, lat: 4.7, lng: -74.1 }] }, { authorization: 'Bearer ' + kt.key })).b;
+  assert.equal(r.accepted, 1); assert.equal(r.locationDropped, 1);
+  assert.equal(db.prepare('SELECT lat FROM telemetry WHERE ts=?').get(ts).lat, null);
+  db.exec('PRAGMA foreign_keys=OFF');
+  for (const c of saved) db.prepare('INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name) VALUES (?,?,?,?,?)').run(cid2, c.consent_id, c.text_version, c.text_sha256, c.signature_name);
+  db.exec('PRAGMA foreign_keys=ON');
+  await call2('GET', '/api/admin/telemetry/units', null, G);
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='telemetria_ubicacion'").get().n >= 1);
 });

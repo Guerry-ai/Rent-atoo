@@ -34,7 +34,10 @@ export function publicApi({ db }) {
     const u = db.prepare('SELECT id, odometer FROM units WHERE vin=?').get(vin);
     if (!u) throw bad('VIN no registrado', 404);
     if (!Array.isArray(b.readings) || !b.readings.length || b.readings.length > 500) throw bad('readings debe tener entre 1 y 500 lecturas');
-    const out = { accepted: 0, duplicates: 0, rejected: [] }, now = Date.now();
+    const out = { accepted: 0, duplicates: 0, rejected: [], locationDropped: 0 }, now = Date.now();
+    // La ubicación solo se almacena con autorización firmada de telemetría antirrobo del conductor (unidades sin contrato: bien de la empresa).
+    const ctr = db.prepare("SELECT c.application_id FROM contracts c WHERE c.unit_id=? AND c.status IN ('activo','en_mora','opcion_compra') ORDER BY c.id DESC").get(u.id);
+    const locOk = !ctr || !!db.prepare("SELECT 1 FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").get(ctr.application_id);
     const ins = db.prepare('INSERT OR IGNORE INTO telemetry (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults) VALUES (?,?,?,?,?,?,?,?,?)');
     let newest = null, maxKm = u.odometer;
     db.exec('BEGIN');
@@ -44,10 +47,11 @@ export function publicApi({ db }) {
         if (!isIso(x?.ts)) return bad1('ts inválido');
         const t = Date.parse(x.ts); if (t > now + 5 * 60e3 || t < now - 30 * 864e5) return bad1('ts fuera de rango (máx. 30 días atrás)');
         const odo = x.odometer == null ? null : Number.isInteger(x.odometer) && x.odometer >= 0 && x.odometer < 5e6 ? x.odometer : undefined;
-        const soc = num(x.soc, 0, 100), lat = num(x.lat, -90, 90), lng = num(x.lng, -180, 180), sp = num(x.speed, 0, 300);
+        let lat = num(x.lat, -90, 90), lng = num(x.lng, -180, 180); const soc = num(x.soc, 0, 100), sp = num(x.speed, 0, 300);
         if ([odo, soc, lat, lng, sp].includes(undefined)) return bad1('valor fuera de rango');
         if ((lat == null) !== (lng == null)) return bad1('lat y lng van juntos');
         if (x.faults != null && (!Array.isArray(x.faults) || x.faults.length > 20 || x.faults.some((f) => typeof f !== 'string' || f.length > 30))) return bad1('faults inválido');
+        if (!locOk && lat != null) { lat = null; lng = null; out.locationDropped++; }
         const ts = new Date(t).toISOString();
         const r1 = ins.run(u.id, ts, odo, soc, lat, lng, sp, x.charging == null ? null : x.charging ? 1 : 0, x.faults?.length ? JSON.stringify(x.faults) : null);
         if (!r1.changes) { out.duplicates++; return; }
@@ -107,11 +111,14 @@ export function integrationAdminRoutes({ db, cfg, marketplace }) {
   // Telemetría (la ubicación solo la ven roles de gestión; el Centro de servicio ve estado técnico)
   r.get('/telemetry/units', STAFF, (req, res) => {
     const loc = req.user.role !== 'servicio';
+    if (loc) audit(req, 'telemetria_ubicacion', 'units', 'todas', 'consulta de última ubicación');
     res.json(db.prepare(`SELECT u.id unitId, u.plate, v.model, t.ts, t.odometer, t.soc, t.charging, t.faults${loc ? ', t.lat, t.lng' : ''} FROM units u JOIN vehicles v ON v.id=u.vehicle_id LEFT JOIN telemetry_last t ON t.unit_id=u.id ORDER BY u.id`).all()
       .map((x) => ({ ...x, faults: x.faults ? JSON.parse(x.faults) : [], charging: x.charging == null ? null : !!x.charging })));
   });
   r.get('/telemetry/units/:id/history', STAFF, wrap((req, res) => {
-    const loc = req.user.role !== 'servicio', days = Math.min(Number(req.query.days) || 7, 90);
+    const loc = req.user.role !== 'servicio';
+    if (loc) audit(req, 'telemetria_ubicacion', 'unit', req.params.id, 'consulta de historial');
+    const days = Math.min(Number(req.query.days) || 7, 90);
     res.json(db.prepare(`SELECT ts, odometer, soc, speed, charging, faults${loc ? ', lat, lng' : ''} FROM telemetry WHERE unit_id=? AND ts >= strftime('%Y-%m-%dT%H:%M:%SZ','now',?) ORDER BY ts DESC LIMIT 1000`).all(Number(req.params.id), `-${days} days`));
   }));
 
