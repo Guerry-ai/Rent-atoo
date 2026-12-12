@@ -17,7 +17,10 @@ async function cuenta() {
   $('#t-cuenta').innerHTML = `<div class="two"><div class="card"><div class="small">Saldo vencido</div><div class="big ${t.overdue ? 'neg' : ''}">${money(t.overdue)}</div>
     ${s.next ? `<div class="small">Próximo cobro: ${s.next.date} · ${money(s.next.amount)}</div>` : '<div class="small">Sin cobros pendientes</div>'}
     <div class="row"><span>Pagado</span><b>${money(t.paid)}</b></div><div class="row"><span>Pendiente del contrato</span><b>${money(s.remainingToPay)}</b></div>
-    <div class="row"><span>Propiedad acumulada</span><b>${s.ownershipPct}%</b></div><div class="bar"><i style="width:${s.ownershipPct}%"></i></div>
+    <div class="row"><span>Canon pendiente</span><b>${money(s.rentRemaining)}</b></div><div class="row"><span>Semanas cubiertas</span><b>${s.weeksCovered} / ${s.contract.weeks}</b></div><div class="bar"><i style="width:${(s.weeksCovered / s.contract.weeks) * 100}%"></i></div>
+    <h4>Opción de compra</h4><div class="small">Valor comercial ${money(s.purchase.commercialValue)} − ${s.purchase.discountPct * 100}% = <b>${money(s.purchase.price)}</b> · ${(s.purchase.ea * 100).toFixed(0)}% E.A.</div>
+    ${s.purchase.options.map((x) => `<div class="row"><span>${x.months} meses</span><b>${money(x.monthlyPayment)} / mes</b></div>`).join('')}
+    <div class="small">${s.purchase.exercisedMonths ? `Opción ejercida a ${s.purchase.exercisedMonths} meses.` : s.purchase.eligible ? 'Ya puedes ejercerla: solicítala a tu asesor.' : 'Disponible al terminar de pagar el canon y sin mora.'}</div>
     <h4>Pagar con Wompi (PSE, tarjeta, Nequi)</h4><label>Monto</label><input id="amt" type="number" value="${t.overdue || s.next?.amount || ''}" min="5000">
     <br><br><button id="pay" ${s.paymentsEnabled ? '' : 'disabled'}>Pagar</button><div class="msg" id="pm">${s.paymentsEnabled ? '' : 'Pagos en línea no disponibles'}</div></div>
     <div class="card"><h4>Movimientos</h4><div style="max-height:420px;overflow:auto"><table><thead><tr><th>Fecha</th><th>Concepto</th><th>Cargo</th><th>Abono</th><th>Saldo</th></tr></thead><tbody>

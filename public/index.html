@@ -3,17 +3,13 @@
 <header><b>⚡ Rent-atoo</b><nav><a href="#catalogo">Catálogo</a><a href="#simular">Simulador</a><a href="#solicitar">Solicitar</a><a href="portal.html">Mi cuenta</a><a href="admin.html">Admin</a></nav></header>
 <div class="hero"><h1>Maneja hoy, sé dueño mañana.</h1><p>Rent-to-own de vehículos eléctricos Dongfeng: Nammi 430 Plus, Aeolus Sky EV01 y Aeolus L7. Cada pago semanal te acerca a la propiedad.</p></div>
 <div class="grid" id="catalogo"></div>
-<section id="simular"><h2>Simulador</h2><div class="two">
+<section id="simular"><h2>Cómo funciona</h2><div class="two">
 <div class="card"><label>Vehículo</label><select id="veh"></select>
-<label>Enganche: <b id="downL"></b></label><input type="range" id="down">
-<label>Plazo (semanas): <b id="weeksL"></b></label><input type="range" id="weeks" min="52" max="208" step="52" value="104">
-<div class="msg err" id="qerr"></div></div>
-<div class="card"><div>Pago semanal</div><div class="big" id="wk">—</div>
-<div class="row"><span>Capital financiado</span><b id="pr"></b></div>
-<div class="row"><span>Intereses</span><b id="in"></b></div>
-<div class="row"><span>Total a pagar (incl. enganche)</span><b id="tot"></b></div>
-<div class="row"><span>Propiedad inicial</span><b id="own"></b></div>
-<h4>Progreso de propiedad</h4><div id="sch"></div></div></div></section>
+<h4>1. Renta</h4><div class="row"><span>Canon semanal</span><b id="wk"></b></div><div class="row"><span>Plazo</span><b id="wks"></b></div><div class="row"><span>Total renta</span><b id="tr"></b></div>
+<p class="small">Pagas el canon semanal durante todo el plazo y manejas el vehículo desde el primer día.</p></div>
+<div class="card"><h4>2. Opción de compra al terminar la renta</h4>
+<div class="row"><span>Valor comercial</span><b id="cv"></b></div><div class="row"><span>Descuento <span id="dp"></span></span><b id="ds"></b></div><div class="row"><span>Valor a financiar</span><b id="pp"></b></div>
+<div class="small">Tasa efectiva anual <span id="ea"></span> (≈ <span id="mr"></span> mensual)</div><div id="opts" style="margin-top:10px"></div></div></div></section>
 <section id="solicitar"><h2>Solicitar</h2><p class="sub" style="color:var(--mut)">Proceso 100 % digital: identidad, referencias, domicilio y parqueadero. Se guarda tu avance.</p><a class="btn" id="apply" href="aplicar.html" style="display:inline-block;text-decoration:none">Iniciar solicitud con este plan</a></section>
 <footer>Precios y especificaciones referenciales; sujetos a aprobación de crédito y disponibilidad. Autonomía CLTC.</footer>
 <script src="app.js"></script></body></html>

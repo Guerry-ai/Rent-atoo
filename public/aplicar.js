@@ -19,8 +19,9 @@ const num = (o, ...k) => k.forEach((x) => { if (o[x] !== '' && o[x] != null) o[x
 
 const STEPS = [
   { t: 'Tu solicitud', s: 'Revisa el plan que elegiste.', render: () => `<div class="card"><h3>${esc(S.vehicle.brand)} ${esc(S.vehicle.model)}</h3>
-      <div class="row"><span>Enganche</span><b>${money(S.downPayment)}</b></div><div class="row"><span>Plazo</span><b>${S.weeks} semanas</b></div>
-      <div class="row"><span>Pago semanal</span><b>${money(S.weeklyPayment)}</b></div></div>
+      <div class="row"><span>Canon semanal</span><b>${money(S.weeklyRent)}</b></div><div class="row"><span>Plazo de renta</span><b>${S.weeks} semanas</b></div>
+      <div class="row"><span>Valor comercial</span><b>${money(S.commercialValue)}</b></div><div class="row"><span>Opción de compra (−${S.discountPct * 100}%)</span><b>${money(S.commercialValue * (1 - S.discountPct))}</b></div>
+      <div class="small">Financiable a 36 o 48 meses a ${(S.purchaseEa * 100).toFixed(0)}% E.A.</div></div>
       <p class="small">El proceso toma ~15 minutos. Tu avance se guarda automáticamente en este dispositivo. Ten a la mano: cédula, licencia, capturas de tus apps, soporte de vivienda, factura del celular y contactos de referencia.</p>`, save: async () => {} },
   { t: '¿Quién eres?', s: 'Datos como aparecen en tu cédula.', section: 'personal', render: (d = {}) =>
       input('fullName', 'Nombre completo', d.fullName) + select('docType', 'Tipo de documento', { CC: 'Cédula de ciudadanía', CE: 'Cédula de extranjería', PPT: 'PPT' }, d.docType) +

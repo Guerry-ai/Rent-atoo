@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { bad, wrap, sha256, newToken, safeEq } from '../lib.js';
-import { createCharges, today } from '../finance.js';
+import { createCharges, today, addDays, statement } from '../finance.js';
+import { purchaseSchedule, PURCHASE_TERMS } from '../calc.js';
 
 const APP_STATUS = ['en_revision', 'aprobada', 'rechazada'];
 const CHECK_STATUS = ['pendiente', 'sin_hallazgos', 'con_hallazgos', 'error'];
@@ -101,8 +102,8 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
     const token = newToken();
     db.exec('BEGIN');
     try {
-      const cid = Number(db.prepare(`INSERT INTO contracts (application_id,unit_id,token_hash,price,down_payment,weeks,weekly_payment,annual_rate,start_date)
-        VALUES (?,?,?,?,?,?,?,?,?)`).run(a.id, u.id, sha256(token), a.price, a.down_payment, a.weeks, a.weekly_payment, a.annual_rate, start).lastInsertRowid);
+      const cid = Number(db.prepare(`INSERT INTO contracts (application_id,unit_id,token_hash,price,down_payment,weeks,weekly_payment,annual_rate,discount_pct,purchase_ea,start_date)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(a.id, u.id, sha256(token), a.price, 0, a.weeks, a.weekly_payment, a.annual_rate, a.discount_pct, a.annual_rate, start).lastInsertRowid);
       createCharges(db, cid, start, a.weeks, a.weekly_payment);
       db.prepare("UPDATE units SET status='asignada' WHERE id=?").run(u.id);
       db.prepare('UPDATE vehicles SET stock=MAX(stock-1,0) WHERE id=?').run(a.vehicle_id);
@@ -117,12 +118,34 @@ export function adminRoutes({ db, cfg, fileUrl, provider }) {
     `SELECT c.id,c.start_date,c.status,c.weekly_payment,a.full_name,a.phone,u.plate,u.id unit_id FROM contracts c
      JOIN applications a ON a.id=c.application_id JOIN units u ON u.id=c.unit_id ORDER BY c.id DESC`).all())));
 
+  // Ejercer la opción de compra: requiere canon pagado en su totalidad y sin mora; genera las cuotas mensuales.
+  r.post('/contracts/:id/purchase-option', wrap((req, res) => {
+    const c = db.prepare('SELECT * FROM contracts WHERE id=?').get(Number(req.params.id));
+    if (!c) throw bad('Contrato no encontrado', 404);
+    const months = Number(req.body?.months);
+    if (!PURCHASE_TERMS.includes(months)) throw bad(`Plazo válido: ${PURCHASE_TERMS.join(' o ')} meses`);
+    if (c.purchase_months) throw bad('La opción de compra ya fue ejercida', 409);
+    const st = statement(db, c.id);
+    if (st.rentRemaining > 0) throw bad(`Faltan ${st.rentRemaining} de canon por pagar`, 409);
+    const principal = c.price - Math.round(c.price * c.discount_pct);
+    const rows = purchaseSchedule(principal, c.purchase_ea, months), start = today();
+    db.exec('BEGIN');
+    try {
+      const ins = db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept,category) VALUES (?,'cargo',?,?,?,'compra')");
+      for (const x of rows) { const d = new Date(start + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + x.n); ins.run(c.id, d.toISOString().slice(0, 10), x.amount, `Cuota compra ${x.n} de ${months}`); }
+      db.prepare("UPDATE contracts SET purchase_months=?, purchase_exercised_at=datetime('now'), status='opcion_compra' WHERE id=?").run(months, c.id);
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); throw e; }
+    res.status(201).json({ months, principal, monthlyPayment: rows[0].amount, installments: rows.length });
+  }));
+
   r.put('/vehicles/:id', wrap((req, res) => {
     const b = req.body || {}, id = Number(req.params.id), cur = db.prepare('SELECT * FROM vehicles WHERE id=?').get(id);
     if (!cur) throw bad('No encontrado', 404);
-    const price = b.price ?? cur.price, rate = b.annual_rate ?? cur.annual_rate, stock = b.stock ?? cur.stock, pct = b.min_down_pct ?? cur.min_down_pct;
-    if (!(price > 0) || !(rate >= 0 && rate <= 1) || !Number.isInteger(stock) || stock < 0 || !(pct >= 0.1 && pct < 1)) throw bad('Valores inválidos');
-    db.prepare('UPDATE vehicles SET price=?,annual_rate=?,stock=?,min_down_pct=?,active=? WHERE id=?').run(price, rate, stock, pct, (b.active ?? cur.active) ? 1 : 0, id);
+    const price = b.price ?? cur.price, weekly = b.weekly_rent ?? cur.weekly_rent, weeks = b.rent_weeks ?? cur.rent_weeks,
+      disc = b.discount_pct ?? cur.discount_pct, ea = b.purchase_ea ?? cur.purchase_ea, stock = b.stock ?? cur.stock;
+    if (!(price > 0) || !(weekly > 0) || !Number.isInteger(weeks) || weeks < 1 || !(disc >= 0 && disc < 1) || !(ea >= 0 && ea <= 1) || !Number.isInteger(stock) || stock < 0) throw bad('Valores inválidos');
+    db.prepare('UPDATE vehicles SET price=?,weekly_rent=?,rent_weeks=?,discount_pct=?,purchase_ea=?,stock=?,active=? WHERE id=?').run(price, weekly, weeks, disc, ea, stock, (b.active ?? cur.active) ? 1 : 0, id);
     res.json({ ok: true });
   }));
   return r;

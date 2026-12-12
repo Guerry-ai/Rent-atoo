@@ -9,10 +9,17 @@ ADMIN_TOKEN=<secreto> npm start    # http://localhost:3000
 npm test
 ```
 
+## Reglas comerciales (configurables por vehículo, `PUT /api/admin/vehicles/:id`)
+- **Renta:** 96 semanas. Canon semanal: Nammi 430 Plus **$780.000**; Aeolus Sky EV01 y L7 **$1.030.000**.
+- **Valor comercial:** Nammi $79.900.000; Aeolus $119.000.000.
+- **Opción de compra** (al terminar el canon y sin mora): valor comercial − 30 % (Nammi $55.930.000; Aeolus $83.300.000), financiable a **36 o 48 meses** con **22 % E.A.** (tasa mensual efectiva = 1,22^(1/12) − 1 ≈ 1,6709 %, cuota fija en pesos).
+  Nammi: $2.080.006 (36) / $1.703.483 (48) · Aeolus: $3.097.881 (36) / $2.537.102 (48).
+- Sin enganche. El pago se aplica primero al canon y luego a las cuotas de compra.
+
 ## Módulos
 | Módulo | Páginas | Descripción |
 |---|---|---|
-| Catálogo y simulador | `/` | Cuota semanal (amortización), enganche mín. 15 % |
+| Catálogo y simulador | `/` | Canon semanal, valor comercial y opciones de compra (ver reglas comerciales) |
 | Solicitud (KYC) | `aplicar.html` | Asistente por pasos con avance guardado: datos y licencia, cédula + selfie, score de apps (captura por plataforma), domicilio (selfie con nomenclatura + GPS + contrato/tradición), parqueadero (GPS + foto), línea celular a su nombre, 2+ referencias comerciales, otros vehículos, 7 autorizaciones (Ley 1581/1266) y declaración bajo juramento con firma |
 | Verificaciones | `admin.html` | 5 externas (antecedentes judiciales Policía, Contraloría, Procuraduría, SIMIT, DataCrédito) + 6 manuales; la aprobación se bloquea con verificaciones pendientes/hallazgos salvo `override` justificado |
 | Contrato y estado de cuenta | `portal.html` | Cargos semanales, abonos acumulados, saldo vencido, % de propiedad |

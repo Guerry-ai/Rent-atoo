@@ -1,14 +1,14 @@
-import { quote, schedule } from './calc.js';
+import { purchaseOffer } from './calc.js';
 
 export const today = () => new Date().toISOString().slice(0, 10);
 export const addDays = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 
 export function createCharges(db, contractId, startDate, weeks, weekly) {
-  const ins = db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept) VALUES (?,'cargo',?,?,?)");
+  const ins = db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept,category) VALUES (?,'cargo',?,?,?,'renta')");
   for (let i = 1; i <= weeks; i++) ins.run(contractId, addDays(startDate, 7 * i), weekly, `Renta semana ${i} de ${weeks}`);
 }
 
-// Estado de cuenta: cada pago aprobado se acumula como abono; saldo = cargos − pagos.
+// Estado de cuenta: cada pago aprobado se acumula como abono (se aplica primero al canon, luego a las cuotas de compra).
 export function statement(db, contractId) {
   const c = db.prepare('SELECT * FROM contracts WHERE id=?').get(contractId);
   const rows = db.prepare('SELECT * FROM ledger WHERE contract_id=? ORDER BY entry_date, id').all(contractId);
@@ -16,23 +16,24 @@ export function statement(db, contractId) {
   const entries = rows.map((e) => {
     const debit = e.type === 'pago' ? 0 : Math.max(e.amount, 0), credit = e.type === 'pago' ? e.amount : Math.max(-e.amount, 0);
     bal += debit - credit;
-    return { id: e.id, date: e.entry_date, type: e.type, concept: e.concept, debit, credit, balance: bal };
+    return { id: e.id, date: e.entry_date, type: e.type, category: e.category, concept: e.concept, debit, credit, balance: bal };
   });
   const sum = (f) => rows.filter(f).reduce((s, e) => s + e.amount, 0);
-  const paid = sum((e) => e.type === 'pago');
-  const t = today();
-  const dueToDate = rows.filter((e) => e.type === 'cargo' && e.entry_date <= t).reduce((s, e) => s + e.amount, 0);
-  const totalCharges = rows.filter((e) => e.type === 'cargo').reduce((s, e) => s + e.amount, 0);
-  const adj = rows.filter((e) => e.type === 'ajuste').reduce((s, e) => s + e.amount, 0);
+  const paid = sum((e) => e.type === 'pago'), adj = sum((e) => e.type === 'ajuste'), t = today();
+  const rentCharged = sum((e) => e.type === 'cargo' && e.category === 'renta');
+  const totalCharges = sum((e) => e.type === 'cargo');
+  const dueToDate = sum((e) => e.type === 'cargo' && e.entry_date <= t);
   const overdue = Math.max(0, dueToDate + adj - paid);
   let acc = 0, next = null;
-  for (const e of rows.filter((x) => x.type === 'cargo')) { acc += e.amount; if (acc + adj > paid) { next = { date: e.entry_date, amount: acc + adj - paid > e.amount ? e.amount : acc + adj - paid }; break; } }
-  const q = quote({ price: c.price, downPayment: c.down_payment, weeks: c.weeks, annualRate: c.annual_rate });
+  for (const e of rows.filter((x) => x.type === 'cargo')) { acc += e.amount; if (acc + adj > paid) { next = { date: e.entry_date, amount: Math.min(e.amount, acc + adj - paid) }; break; } }
+  const rentRemaining = Math.max(0, rentCharged + adj - paid);
   const weeksCovered = Math.min(c.weeks, Math.floor((paid + 1e-6) / c.weekly_payment));
-  const row = weeksCovered ? schedule(q, 1)[weeksCovered - 1] : null;
-  return { contract: { id: c.id, startDate: c.start_date, weeks: c.weeks, weeklyPayment: c.weekly_payment, price: c.price, downPayment: c.down_payment, status: c.status },
+  const offer = purchaseOffer({ commercialValue: c.price, discountPct: c.discount_pct, ea: c.purchase_ea });
+  const eligible = !c.purchase_months && rentRemaining === 0 && overdue === 0;
+  return { contract: { id: c.id, startDate: c.start_date, weeks: c.weeks, weeklyPayment: c.weekly_payment, price: c.price, status: c.status },
     entries, totals: { charged: totalCharges, paid, balance: totalCharges + adj - paid, overdue, dueToDate },
-    next, ownershipPct: row ? row.ownership : q.ownershipAtStart, weeksCovered, remainingToPay: Math.max(0, totalCharges + adj - paid) };
+    next, weeksCovered, rentRemaining, remainingToPay: Math.max(0, totalCharges + adj - paid),
+    purchase: { ...offer, exercisedMonths: c.purchase_months, eligible } };
 }
 
 export function creditPayment(db, payment, { txId, method }) {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
-import { quote } from '../src/calc.js';
+import { purchaseOffer, purchaseSchedule, monthlyRate } from '../src/calc.js';
 import { SLOTS } from '../src/slots.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-'));
@@ -30,14 +30,25 @@ const upload = async (p, buf, fields, h = {}, name = 'x.png') => {
   return { s: r.status, b: await r.json().catch(() => null) };
 };
 
-test('amortización', () => {
-  const q = quote({ price: 20000, downPayment: 4000, weeks: 104, annualRate: 0.12 });
-  assert.ok(Math.abs(q.weeklyPayment * 104 - q.principal - q.totalInterest) < 1);
+test('reglas comerciales: canon 96 sem, descuento 30 %, 22 % E.A. a 36/48 meses', async () => {
+  assert.ok(Math.abs(monthlyRate(0.22) - 0.016709) < 1e-6);
+  const o = purchaseOffer({ commercialValue: 79900000, discountPct: 0.3, ea: 0.22 });
+  assert.equal(o.price, 55930000);
+  assert.deepEqual(o.options.map((x) => x.months), [36, 48]);
+  const rows = purchaseSchedule(o.price, 0.22, 48);
+  assert.equal(rows.at(-1).balance, 0); assert.equal(rows.length, 48);
+  const vs = (await call('GET', '/api/vehicles')).b;
+  const by = Object.fromEntries(vs.map((v) => [v.slug, v]));
+  assert.deepEqual([by['nammi-430-plus'].weekly_rent, by['aeolus-sky-ev01'].weekly_rent, by['aeolus-l7'].weekly_rent], [780000, 1030000, 1030000]);
+  assert.deepEqual([by['nammi-430-plus'].price, by['aeolus-l7'].price], [79900000, 119000000]);
+  const q = (await call('GET', '/api/quote?vehicle=aeolus-l7')).b;
+  assert.equal(q.rent.weeks, 96); assert.equal(q.rent.totalRent, 96 * 1030000); assert.equal(q.purchase.price, 83300000);
+  assert.equal(q.purchase.options[0].monthlyPayment, 3097881);
 });
 
-test('catálogo y cotización', async () => {
+test('catálogo', async () => {
   assert.equal((await call('GET', '/api/vehicles')).b.length, 3);
-  assert.equal((await call('GET', '/api/quote?vehicle=aeolus-l7&down=1')).s, 400);
+  assert.equal((await call('GET', '/api/quote?vehicle=nope')).s, 404);
 });
 
 let appId, tok, contract;
@@ -46,7 +57,7 @@ const personal = { fullName: 'Ana María Pérez', docType: 'CC', docNumber: '102
   city: 'Bogotá', licenseNumber: '12345', licenseCategory: 'B1', licenseExpiry: '2030-01-01' };
 
 test('onboarding completo: validaciones, archivos y envío', async () => {
-  const c = await call('POST', '/api/applications', { vehicle: 'nammi-430-plus', down: 11250000, weeks: 104 });
+  const c = await call('POST', '/api/applications', { vehicle: 'nammi-430-plus' });
   assert.equal(c.s, 201); appId = c.b.id; tok = c.b.token;
   assert.equal((await call('GET', `/api/applications/${appId}`, null, { 'x-app-token': 'bad' })).s, 404);
   const sec = (n, b) => call('PUT', `/api/applications/${appId}/sections/${n}`, b, H());
@@ -104,7 +115,7 @@ test('contrato, estado de cuenta y pagos Wompi', async () => {
   const P = { 'x-portal': contract.portalToken };
   assert.equal((await call('GET', '/api/portal/statement', null, { 'x-portal': contract.contractId + '.bad' })).s, 401);
   let st = (await call('GET', '/api/portal/statement', null, P)).b;
-  assert.equal(st.entries.length, 104); assert.ok(st.totals.overdue > 0);
+  assert.equal(st.entries.length, 96); assert.ok(st.totals.overdue > 0); assert.equal(st.contract.weeklyPayment, 780000);
   const weekly = st.contract.weeklyPayment;
 
   const pay = await call('POST', '/api/portal/pay', { amount: weekly * 2 }, P);
@@ -125,9 +136,8 @@ test('contrato, estado de cuenta y pagos Wompi', async () => {
   assert.equal((await call('POST', '/api/webhooks/wompi', event('APPROVED'))).s, 200);
   assert.equal((await call('POST', '/api/webhooks/wompi', event('APPROVED'))).s, 200); // idempotente
   st = (await call('GET', '/api/portal/statement', null, P)).b;
-  assert.equal(st.totals.paid, weekly * 2); assert.equal(st.weeksCovered, 2);
+  assert.equal(st.totals.paid, weekly * 2); assert.equal(st.weeksCovered, 2); assert.equal(st.purchase.eligible, false);
   assert.equal(st.entries.filter((e) => e.type === 'pago').length, 1);
-  assert.ok(st.ownershipPct > 15);
 });
 
 test('mantenimiento: agenda, acta y firma', async () => {
@@ -168,4 +178,22 @@ test('inspección: evidencia completa obligatoria y comparación', async () => {
   assert.equal(list[0].missing.length, 0);
   const mine = (await call('GET', '/api/portal/inspections', null, { 'x-portal': contract.portalToken })).b;
   assert.equal(mine.length, 1);
+});
+
+test('opción de compra: solo con canon pagado; genera cuotas a 36/48 meses', async () => {
+  const P = { 'x-portal': contract.portalToken };
+  assert.equal((await call('POST', `/api/admin/contracts/${contract.contractId}/purchase-option`, { months: 36 }, A)).s, 409); // canon pendiente
+  const st = (await call('GET', '/api/portal/statement', null, P)).b;
+  const pay = await call('POST', '/api/portal/pay', { amount: st.rentRemaining }, P);
+  const ts = 1700000001, tx = { id: 'tx-2', status: 'APPROVED', reference: pay.b.reference, amount_in_cents: st.rentRemaining * 100, currency: 'COP', payment_method_type: 'PSE' };
+  const checksum = crypto.createHash('sha256').update(`${tx.id}${tx.status}${tx.amount_in_cents}${ts}${wompi.eventsSecret}`).digest('hex');
+  await call('POST', '/api/webhooks/wompi', { event: 'transaction.updated', data: { transaction: tx }, timestamp: ts, signature: { properties: ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'], checksum } });
+  const done = (await call('GET', '/api/portal/statement', null, P)).b;
+  assert.equal(done.rentRemaining, 0); assert.equal(done.weeksCovered, 96);
+  assert.equal((await call('POST', `/api/admin/contracts/${contract.contractId}/purchase-option`, { months: 24 }, A)).s, 400);
+  const ok = await call('POST', `/api/admin/contracts/${contract.contractId}/purchase-option`, { months: 48 }, A);
+  assert.equal(ok.s, 201); assert.equal(ok.b.principal, 55930000); assert.equal(ok.b.monthlyPayment, 1703483);
+  assert.equal((await call('POST', `/api/admin/contracts/${contract.contractId}/purchase-option`, { months: 36 }, A)).s, 409);
+  const after = (await call('GET', '/api/portal/statement', null, P)).b;
+  assert.equal(after.entries.filter((e) => e.category === 'compra').length, 48); assert.equal(after.purchase.exercisedMonths, 48);
 });

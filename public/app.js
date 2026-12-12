@@ -1,7 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-let vehicles = [], last = null;
+let vehicles = [];
 
 async function api(p, o) {
   const r = await fetch(p, o); const b = await r.json();
@@ -14,31 +14,20 @@ async function init() {
     <div class="car" style="background:linear-gradient(135deg,${esc(v.color)},#0b1220)">${esc(v.model)}</div>
     <h3>${esc(v.brand)} ${esc(v.model)}</h3><div>${esc(v.body)} · ${v.seats} plazas${v.range_km ? ` · ${v.range_km} km` : ''}</div>
     <p>${esc(v.description)}</p><ul>${v.features.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
-    <div class="price">${fmt(v.price)}</div><small>${v.stock > 0 ? v.stock + ' disponibles' : 'Agotado'}</small><br><br>
+    <div class="price">${fmt(v.weekly_rent)} <small>/ semana · ${v.rent_weeks} sem</small></div><small>Valor comercial ${fmt(v.price)}</small><br><small>${v.stock > 0 ? v.stock + ' disponibles' : 'Agotado'}</small><br><br>
     <button onclick="pick('${esc(v.slug)}')">Simular</button></div>`).join('');
   $('veh').innerHTML = vehicles.map((v) => `<option value="${esc(v.slug)}">${esc(v.brand)} ${esc(v.model)}</option>`).join('');
-  $('veh').onchange = setupDown; $('down').oninput = $('weeks').oninput = calc;
-  setupDown();
+  $('veh').onchange = calc; calc();
 }
-window.pick = (slug) => { $('veh').value = slug; setupDown(); location.hash = 'simular'; };
-
-function setupDown() {
-  const v = vehicles.find((x) => x.slug === $('veh').value), d = $('down');
-  d.min = Math.ceil(v.price * v.min_down_pct); d.max = Math.floor(v.price * 0.6);
-  d.step = v.price > 1e6 ? 100000 : 100; d.value = d.min; calc();
-}
+window.pick = (slug) => { $('veh').value = slug; calc(); location.hash = 'simular'; };
 
 async function calc() {
-  $('downL').textContent = fmt($('down').value); $('weeksL').textContent = $('weeks').value;
-  try {
-    last = await api(`/api/quote?vehicle=${$('veh').value}&down=${$('down').value}&weeks=${$('weeks').value}`);
-    $('qerr').textContent = '';
-    $('wk').textContent = fmt(last.weeklyPayment); $('pr').textContent = fmt(last.principal);
-    $('in').textContent = fmt(last.totalInterest); $('tot').textContent = fmt(last.totalPaid);
-    $('own').textContent = last.ownershipAtStart + '%';
-    $('apply').href = `aplicar.html?vehicle=${$('veh').value}&down=${$('down').value}&weeks=${$('weeks').value}`;
-    $('sch').innerHTML = last.schedule.map((r) => `<div style="font-size:.8rem;color:var(--mut)">Sem ${r.week} · ${r.ownership}%</div><div class="bar"><i style="width:${r.ownership}%"></i></div>`).join('');
-  } catch (e) { last = null; $('qerr').textContent = e.message; }
+  const q = await api(`/api/quote?vehicle=${$('veh').value}`), p = q.purchase;
+  $('wk').textContent = fmt(q.rent.weeklyRent); $('wks').textContent = q.rent.weeks + ' semanas'; $('tr').textContent = fmt(q.rent.totalRent);
+  $('cv').textContent = fmt(p.commercialValue); $('dp').textContent = (p.discountPct * 100) + '%'; $('ds').textContent = '− ' + fmt(p.discount); $('pp').textContent = fmt(p.price);
+  $('ea').textContent = (p.ea * 100).toFixed(0) + '% E.A.'; $('mr').textContent = (p.monthlyRate * 100).toFixed(3) + '%';
+  $('opts').innerHTML = p.options.map((o) => `<div class="row"><span>${o.months} meses</span><b>${fmt(o.monthlyPayment)} / mes</b></div>`).join('');
+  $('apply').href = `aplicar.html?vehicle=${$('veh').value}`;
 }
 
 init();

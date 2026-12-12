@@ -2,7 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { quote, schedule } from './calc.js';
+import { rentPlan, purchaseOffer } from './calc.js';
 import { bad, wrap, makeUploader, sign, safeEq } from './lib.js';
 import { applicantRoutes } from './routes/applicants.js';
 import { adminRoutes } from './routes/admin.js';
@@ -70,10 +70,8 @@ export function createApp(db, opts = {}) {
   app.get('/api/quote', wrap((req, res) => {
     const v = db.prepare('SELECT * FROM vehicles WHERE (slug=? OR id=?) AND active=1').get(String(req.query.vehicle), Number(req.query.vehicle) || 0);
     if (!v) throw bad('Vehículo no encontrado', 404);
-    const weeks = Number(req.query.weeks ?? 104), down = Number(req.query.down ?? v.price * v.min_down_pct);
-    if (down < v.price * v.min_down_pct) throw bad(`Enganche mínimo ${(v.min_down_pct * 100).toFixed(0)}% (${Math.ceil(v.price * v.min_down_pct)})`);
-    const q = quote({ price: v.price, downPayment: down, weeks, annualRate: v.annual_rate });
-    res.json({ vehicle: v.slug, ...q, weeklyPayment: Math.ceil(q.weeklyPayment), schedule: schedule(q, Math.max(1, Math.floor(weeks / 12))) });
+    res.json({ vehicle: v.slug, rent: rentPlan({ weeklyRent: v.weekly_rent, weeks: v.rent_weeks }),
+      purchase: purchaseOffer({ commercialValue: v.price, discountPct: v.discount_pct, ea: v.purchase_ea }) });
   }));
 
   app.use('/api', applicantRoutes(ctx));

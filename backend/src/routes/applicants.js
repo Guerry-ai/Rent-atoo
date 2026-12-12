@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { quote } from '../calc.js';
 import { legalTexts, LEGAL_VERSION } from '../legal.js';
 import { bad, wrap, sha256, newToken, safeEq, limiter } from '../lib.js';
 
@@ -109,13 +108,10 @@ export function applicantRoutes({ db, cfg, uploader, fileUrl, removeFile, saveFi
     const v = db.prepare('SELECT * FROM vehicles WHERE (slug=? OR id=?) AND active=1').get(String(req.body?.vehicle), Number(req.body?.vehicle) || 0);
     if (!v) throw bad('Vehículo no encontrado', 404);
     if (v.stock <= 0) throw bad('Sin unidades disponibles', 409);
-    const down = Number(req.body.down ?? v.price * v.min_down_pct), weeks = Number(req.body.weeks ?? 104);
-    if (down < v.price * v.min_down_pct) throw bad('Enganche menor al mínimo');
-    const q = quote({ price: v.price, downPayment: down, weeks, annualRate: v.annual_rate });
     const token = newToken();
-    const id = db.prepare(`INSERT INTO applications (token_hash,vehicle_id,price,annual_rate,down_payment,weeks,weekly_payment) VALUES (?,?,?,?,?,?,?)`)
-      .run(sha256(token), v.id, v.price, v.annual_rate, down, weeks, Math.ceil(q.weeklyPayment)).lastInsertRowid;
-    res.status(201).json({ id: Number(id), token, weeklyPayment: Math.ceil(q.weeklyPayment) });
+    const id = db.prepare(`INSERT INTO applications (token_hash,vehicle_id,price,annual_rate,discount_pct,down_payment,weeks,weekly_payment) VALUES (?,?,?,?,?,0,?,?)`)
+      .run(sha256(token), v.id, v.price, v.purchase_ea, v.discount_pct, v.rent_weeks, v.weekly_rent).lastInsertRowid;
+    res.status(201).json({ id: Number(id), token, weeklyRent: v.weekly_rent, weeks: v.rent_weeks });
   }));
 
   const own = wrap((req, res, next) => {
@@ -133,7 +129,7 @@ export function applicantRoutes({ db, cfg, uploader, fileUrl, removeFile, saveFi
 
   r.get('/applications/:id', own, wrap((req, res) => {
     const a = req.appRow, v = db.prepare('SELECT slug,brand,model FROM vehicles WHERE id=?').get(a.vehicle_id);
-    res.json({ id: a.id, status: a.status, vehicle: v, downPayment: a.down_payment, weeks: a.weeks, weeklyPayment: a.weekly_payment,
+    res.json({ id: a.id, status: a.status, vehicle: v, weeks: a.weeks, weeklyRent: a.weekly_payment, commercialValue: a.price, discountPct: a.discount_pct, purchaseEa: a.annual_rate,
       data: JSON.parse(a.data), files: filesOf(a.id), missing: missing(a) });
   }));
 

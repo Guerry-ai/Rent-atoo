@@ -89,19 +89,30 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
       id INTEGER PRIMARY KEY AUTOINCREMENT, inspection_id INTEGER NOT NULL REFERENCES inspections(id),
       slot TEXT NOT NULL, file_id INTEGER NOT NULL REFERENCES files(id), UNIQUE(inspection_id, slot));
   `);
+  const addCol = (t, c, def) => { if (!db.prepare(`PRAGMA table_info(${t})`).all().some((x) => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+  addCol('vehicles', 'weekly_rent', 'INTEGER NOT NULL DEFAULT 0');
+  addCol('vehicles', 'rent_weeks', 'INTEGER NOT NULL DEFAULT 96');
+  addCol('vehicles', 'discount_pct', 'REAL NOT NULL DEFAULT 0.30');
+  addCol('vehicles', 'purchase_ea', 'REAL NOT NULL DEFAULT 0.22');
+  addCol('applications', 'discount_pct', 'REAL NOT NULL DEFAULT 0.30');
+  addCol('contracts', 'discount_pct', 'REAL NOT NULL DEFAULT 0.30');
+  addCol('contracts', 'purchase_ea', 'REAL NOT NULL DEFAULT 0.22');
+  addCol('contracts', 'purchase_months', 'INTEGER');
+  addCol('contracts', 'purchase_exercised_at', 'TEXT');
+  addCol('ledger', 'category', "TEXT NOT NULL DEFAULT 'renta'");
   seed(db);
   return db;
 }
 
-// Precios (COP), specs y plan de mantenimiento REFERENCIALES: reemplazar con datos oficiales del fabricante/distribuidor.
+// Precios comerciales y canon (COP) según reglas del negocio; specs y plan de mantenimiento REFERENCIALES: reemplazar con datos oficiales del fabricante/distribuidor.
 const SEED = [
-  { slug: 'nammi-430-plus', brand: 'Dongfeng', model: 'Nammi 430 Plus', body: 'Hatchback urbano', price: 75000000, range_km: 430, seats: 5,
+  { slug: 'nammi-430-plus', brand: 'Dongfeng', model: 'Nammi 430 Plus', body: 'Hatchback urbano', price: 79900000, weekly: 780000, range_km: 430, seats: 5,
     description: 'Hatchback eléctrico urbano con 430 km de autonomía (ciclo CLTC) para uso diario y plataformas de transporte.',
     features: ['Autonomía 430 km (CLTC)', 'Carga rápida DC', 'Pantalla central multimedia', 'Cámaras', '5 plazas'], color: '#2f80ed', stock: 5 },
-  { slug: 'aeolus-sky-ev01', brand: 'Aeolus (Dongfeng)', model: 'Sky EV01', body: 'Sedán compacto', price: 62000000, seats: 5,
+  { slug: 'aeolus-sky-ev01', brand: 'Aeolus (Dongfeng)', model: 'Sky EV01', body: 'Sedán compacto', price: 119000000, weekly: 1030000, seats: 5,
     description: 'Sedán eléctrico compacto, económico y eficiente para movilidad urbana y trabajo.',
     features: ['Motor eléctrico', 'Carga AC/DC', 'Aire acondicionado', 'Pantalla multimedia', '5 plazas'], color: '#27ae60', stock: 5 },
-  { slug: 'aeolus-l7', brand: 'Aeolus (Dongfeng)', model: 'L7', body: 'Sedán mediano', price: 120000000, seats: 5,
+  { slug: 'aeolus-l7', brand: 'Aeolus (Dongfeng)', model: 'L7', body: 'Sedán mediano', price: 119000000, weekly: 1030000, seats: 5,
     description: 'Sedán eléctrico mediano con mayor espacio y confort para familia o servicio ejecutivo.',
     features: ['Amplio espacio interior', 'Asistencias a la conducción', 'Pantalla multimedia', 'Carga rápida DC', '5 plazas'], color: '#8e44ad', stock: 3 },
 ];
@@ -117,9 +128,10 @@ const PLAN = [
 
 function seed(db) {
   if (!db.prepare('SELECT COUNT(*) c FROM vehicles').get().c) {
-    const ins = db.prepare(`INSERT INTO vehicles (slug,brand,model,body,price,range_km,seats,description,features,color,stock) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
-    for (const v of SEED) ins.run(v.slug, v.brand, v.model, v.body, v.price, v.range_km ?? null, v.seats, v.description, JSON.stringify(v.features), v.color, v.stock);
+    const ins = db.prepare(`INSERT INTO vehicles (slug,brand,model,body,price,weekly_rent,range_km,seats,description,features,color,stock) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+    for (const v of SEED) ins.run(v.slug, v.brand, v.model, v.body, v.price, v.weekly, v.range_km ?? null, v.seats, v.description, JSON.stringify(v.features), v.color, v.stock);
   }
+  for (const v of SEED) db.prepare('UPDATE vehicles SET price=?, weekly_rent=? WHERE slug=? AND weekly_rent=0').run(v.price, v.weekly, v.slug);
   if (!db.prepare('SELECT COUNT(*) c FROM maintenance_plan').get().c) {
     const ins = db.prepare('INSERT INTO maintenance_plan (name,description,interval_months,interval_km) VALUES (?,?,?,?)');
     for (const p of PLAN) ins.run(...p);
