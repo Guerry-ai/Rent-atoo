@@ -12,6 +12,8 @@ import { fleetRoutes } from './routes/fleet.js';
 import { portalRoutes, webhookRoute } from './routes/portal.js';
 import { makeProvider } from './providers.js';
 import { runRetention } from './retention.js';
+import { makeDocusign } from './docusign.js';
+import { docusignWebhook } from './signing.js';
 
 const __dir = path.dirname(fileURLToPath(import.meta.url));
 const vehicleOut = (v) => v && { ...v, features: JSON.parse(v.features || '[]'), active: !!v.active };
@@ -25,7 +27,11 @@ export function loadConfig(o = {}) {
     retention: { draftDays: Number(e.RETENTION_DRAFT_DAYS) || 30, rejectedDays: Number(e.RETENTION_REJECTED_DAYS) || 180 }, currency: 'COP', minAge: 21,
     baseUrl: e.BASE_URL || `http://localhost:${e.PORT || 3000}`,
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]' },
-    payments: { simulate: e.PAYMENTS_SIMULATE === '1' }, ...o, wompi };
+    payments: { simulate: e.PAYMENTS_SIMULATE === '1' }, ...o, wompi,
+    docusign: { integrationKey: e.DOCUSIGN_INTEGRATION_KEY, userId: e.DOCUSIGN_USER_ID, accountId: e.DOCUSIGN_ACCOUNT_ID, hmacKey: e.DOCUSIGN_CONNECT_HMAC_KEY,
+      privateKey: e.DOCUSIGN_PRIVATE_KEY ? e.DOCUSIGN_PRIVATE_KEY.replace(/\\n/g, '\n') : undefined,
+      authHost: e.DOCUSIGN_AUTH_HOST || 'account-d.docusign.com', authScheme: 'https', baseUrl: e.DOCUSIGN_BASE_URL || 'https://demo.docusign.net/restapi',
+      simulate: e.DOCUSIGN_SIMULATE === '1', ...o.docusign } };
 }
 
 export function createApp(db, opts = {}) {
@@ -39,6 +45,7 @@ export function createApp(db, opts = {}) {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
     next();
   });
+  app.use('/api/webhooks/docusign', express.raw({ type: () => true, limit: '2mb' }));
   app.use(express.json({ limit: '100kb' }));
   app.use(express.static(path.join(__dir, '../../public')));
 
@@ -55,7 +62,8 @@ export function createApp(db, opts = {}) {
     fs.rmSync(path.join(cfg.uploadDir, f.path), { force: true });
   };
   app.locals.runRetention = () => runRetention(db, cfg, removeFile);
-  const ctx = { db, cfg, uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
+  const ds = makeDocusign(cfg.docusign);
+  const ctx = { db, cfg, ds, uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
 
   // Archivos privados: URL firmada de 15 min (el panel/portal la obtiene ya autenticado). Soporta Range para video.
   app.get('/api/files/:id', wrap((req, res) => {
@@ -70,7 +78,7 @@ export function createApp(db, opts = {}) {
     sendDecrypted(res, abs, cfg.fileKey);
   }));
 
-  app.get('/api/config', (req, res) => res.json({ currency: cfg.currency, minAge: cfg.minAge }));
+  app.get('/api/config', (req, res) => res.json({ currency: cfg.currency, minAge: cfg.minAge, signing: ds.available }));
   app.get('/api/vehicles', wrap((req, res) => res.json(db.prepare('SELECT * FROM vehicles WHERE active=1 ORDER BY price').all().map(vehicleOut))));
   app.get('/api/vehicles/:id', wrap((req, res) => {
     const v = db.prepare('SELECT * FROM vehicles WHERE (slug=? OR id=?) AND active=1').get(req.params.id, Number(req.params.id) || 0);
@@ -85,6 +93,7 @@ export function createApp(db, opts = {}) {
   }));
 
   app.use('/api', applicantRoutes(ctx));
+  app.use('/api/webhooks/docusign', docusignWebhook(ctx));
   app.use('/api/webhooks', webhookRoute(ctx));
   app.use('/api/portal', portalRoutes(ctx));
   app.use('/api/auth', authRoutes(ctx));

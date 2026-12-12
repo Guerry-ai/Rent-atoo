@@ -41,6 +41,11 @@ export function makeUploader(dir, key = null) {
   const mu = multer({ dest: path.join(dir, 'tmp'), limits: { fileSize: LIMIT.video, files: 1 } });
   return {
     single: mu.single('file'),
+    async storeBuffer(buf, allow) {
+      const p = path.join(dir, 'tmp', newToken());
+      fs.writeFileSync(p, buf);
+      return this.store({ path: p, size: buf.length }, allow);
+    },
     discard(f) { if (f) fs.rmSync(f.path, { force: true }); },
     // allow: subconjunto de ['image','pdf','video']
     async store(file, allow) {

@@ -3,7 +3,7 @@ const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
 const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
-const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular' };
+const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
 
 $('#go').onclick = async () => {
   try { const r = await api('/api/auth/login', { method: 'POST', body: { email: $('#em').value, password: $('#pw').value } }); sessionStorage.ra_token = r.token; $('#pw').value = ''; boot(); }
@@ -41,7 +41,7 @@ async function detail(id) {
    <td>${pill(c.status)}<br><span class="small">${esc(c.checked_by || '')} ${esc(c.checked_at || '')}</span></td>
    <td><input data-n="${c.id}" placeholder="Notas" value="${esc(c.notes || '')}"><input data-r="${c.id}" placeholder="Ref. informe" value="${esc(c.report_ref || '')}"></td>
    <td><select data-s="${c.id}">${['pendiente', 'sin_hallazgos', 'con_hallazgos', 'error'].map((s) => `<option ${s === c.status ? 'selected' : ''}>${s}</option>`).join('')}</select><button data-save="${c.id}">Guardar</button></td></tr>`).join('')}</tbody></table>
-  <p class="small">Consentimientos registrados: ${a.consents.length} (versión ${esc(a.consents[0]?.text_version)}, IP ${esc(a.consents[0]?.ip)}, firma “${esc(a.consents[0]?.signature_name)}”, ${esc(a.consents[0]?.accepted_at)}).</p>
+  <p class="small">Firma electrónica: ${a.signature ? `DocuSign sobre ${esc(a.signature.envelope_id)} · ${esc(a.signature.status)} · ${esc(a.signature.completed_at || '')} · SHA-256 documento ${esc(a.signature.doc_sha256.slice(0, 16))}…${a.signature.simulated ? ' <b class="neg">(SIMULADA)</b>' : ''}` : 'sin firmar'}</p><p class="small">Consentimientos registrados: ${a.consents.length} (versión ${esc(a.consents[0]?.text_version)}, IP ${esc(a.consents[0]?.ip)}, firma “${esc(a.consents[0]?.signature_name)}”, ${esc(a.consents[0]?.accepted_at)}).</p>
   <h4>Decisión</h4><input id="note" placeholder="Nota / justificación" value="${esc(a.review_note || '')}"><br><br>
   <button data-st="en_revision" class="ghost">En revisión</button> <button data-st="aprobada">Aprobar</button> <button data-st="rechazada" class="ghost">Rechazar</button> <label style="display:inline"><input type="checkbox" id="ovr" style="width:auto"> aprobar con verificaciones abiertas (requiere justificación)</label>
   <div class="msg err" id="dm"></div>

@@ -47,6 +47,12 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
       consent_id TEXT NOT NULL, text_version TEXT NOT NULL, text_sha256 TEXT NOT NULL,
       signature_name TEXT NOT NULL, ip TEXT, user_agent TEXT, accepted_at TEXT NOT NULL DEFAULT (datetime('now')));
 
+    CREATE TABLE IF NOT EXISTS signatures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, application_id INTEGER NOT NULL REFERENCES applications(id),
+      envelope_id TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'enviado', doc_sha256 TEXT NOT NULL,
+      consents TEXT NOT NULL, text_version TEXT NOT NULL, ip TEXT, user_agent TEXT, simulated INTEGER NOT NULL DEFAULT 0,
+      signed_file_id INTEGER, cert_file_id INTEGER, created_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT);
+
     CREATE TABLE IF NOT EXISTS checks (
       id INTEGER PRIMARY KEY AUTOINCREMENT, application_id INTEGER NOT NULL REFERENCES applications(id),
       type TEXT NOT NULL, category TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pendiente',
@@ -111,6 +117,7 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_ea', 'REAL NOT NULL DEFAULT 0.22');
   addCol('contracts', 'purchase_months', 'INTEGER');
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
+  addCol('consents', 'envelope_id', 'TEXT');
   addCol('files', 'enc', 'INTEGER NOT NULL DEFAULT 0');
   addCol('ledger', 'category', "TEXT NOT NULL DEFAULT 'renta'");
   seed(db);

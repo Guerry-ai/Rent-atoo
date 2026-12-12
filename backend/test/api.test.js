@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { openDb } from '../src/db.js';
 import { createUser } from '../src/routes/auth.js';
+import http from 'node:http';
 import { createApp } from '../src/app.js';
 import { purchaseOffer, purchaseSchedule, monthlyRate } from '../src/calc.js';
 import { SLOTS } from '../src/slots.js';
@@ -15,10 +16,35 @@ const wompi = { publicKey: 'pub_test', integritySecret: 'integ', eventsSecret: '
 const db = openDb(':memory:');
 const PW = 'Contrasena-Segura-123';
 for (const [email, role] of [['admin@ra.co', 'admin'], ['ana@ra.co', 'analista'], ['ins@ra.co', 'inspector'], ['srv@ra.co', 'servicio']]) createUser(db, { email, name: role, role, password: PW });
-const application = createApp(db, { uploadDir: dir, wompi, minAge: 21, fileKey: crypto.randomBytes(32) });
+
+// ---- DocuSign simulado (OAuth JWT + eSignature v2.1) ----
+const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const dsState = { status: 'sent', envelopes: [], views: [], jwt: null, n: 0 };
+const dsPdf = Buffer.from('%PDF-1.4 firmado-por-docusign');
+const dsSrv = http.createServer((req, res) => {
+  const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
+    const body = Buffer.concat(chunks).toString(), send = (o, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (req.url === '/oauth/token') {
+      const [h, c, s] = new URLSearchParams(body).get('assertion').split('.');
+      assert.ok(crypto.verify('RSA-SHA256', Buffer.from(`${h}.${c}`), publicKey, Buffer.from(s, 'base64url')));
+      dsState.jwt = JSON.parse(Buffer.from(c, 'base64url')); return send({ access_token: 'tok-1', expires_in: 3600 });
+    }
+    if (req.headers.authorization !== 'Bearer tok-1') return send({ error: 'auth' }, 401);
+    const base = '/restapi/v2.1/accounts/acc';
+    if (req.method === 'POST' && req.url === `${base}/envelopes`) { const j = JSON.parse(body); dsState.envelopes.push(j); dsState.status = 'sent'; return send({ envelopeId: `env-${++dsState.n}`, status: 'sent' }); }
+    if (req.url.endsWith('/views/recipient')) { dsState.views.push(JSON.parse(body)); return send({ url: 'https://demo.docusign.net/signing/abc' }); }
+    if (req.method === 'GET' && /\/envelopes\/env-\d+$/.test(req.url)) return send({ status: dsState.status });
+    if (req.url.endsWith('/documents/combined') || req.url.endsWith('/documents/certificate')) { res.writeHead(200, { 'content-type': 'application/pdf' }); return res.end(dsPdf); }
+    send({ error: 'nf' }, 404);
+  });
+}).listen(0);
+const dsPort = dsSrv.address().port;
+const DS = { integrationKey: 'ik', userId: 'uid', accountId: 'acc', privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }), hmacKey: 'hmac-secret',
+  authHost: `localhost:${dsPort}`, authScheme: 'http', baseUrl: `http://localhost:${dsPort}/restapi` };
+const application = createApp(db, { uploadDir: dir, wompi, minAge: 21, fileKey: crypto.randomBytes(32), docusign: DS, baseUrl: 'http://app.test' });
 const srv = application.listen(0);
 const base = `http://localhost:${srv.address().port}`;
-test.after(() => { srv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+test.after(() => { srv.close(); dsSrv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(32)]);
@@ -88,21 +114,39 @@ test('onboarding completo: validaciones, archivos y envío', async () => {
   assert.equal((await f('selfie_domicilio', { lat: 4.65, lng: -74.07 })).s, 201);
   assert.equal((await f('parqueadero_foto', { lat: 4.65, lng: -74.07 })).s, 201);
 
-  const body = { signatureName: 'Ana Maria Perez', consents: [] };
-  assert.equal((await call('POST', `/api/applications/${appId}/submit`, body, H())).s, 400); // falta score_app
-  assert.equal((await f('score_app', { platform: 'uber' })).s, 201);
-  assert.equal((await call('POST', `/api/applications/${appId}/submit`, body, H())).s, 400); // sin consentimientos
+  const sign = (b) => call('POST', `/api/applications/${appId}/signature`, b, H());
   const legal = (await call('GET', '/api/legal')).b.consents.map((c) => c.id);
-  assert.equal((await call('POST', `/api/applications/${appId}/submit`, { signatureName: 'Otro Nombre', consents: legal }, H())).s, 400);
-  const ok = await call('POST', `/api/applications/${appId}/submit`, { ...body, consents: legal }, H());
-  assert.equal(ok.s, 200, JSON.stringify(ok.b));
+  assert.equal((await sign({ consents: legal })).s, 400); // falta score_app
+  assert.equal((await f('score_app', { platform: 'uber' })).s, 201);
+  assert.equal((await sign({ consents: [] })).s, 400); // sin aceptar autorizaciones
+  assert.equal((await sign({ consents: legal.slice(1) })).s, 400);
+  const s1 = await sign({ consents: legal });
+  assert.equal(s1.s, 200, JSON.stringify(s1.b)); assert.match(s1.b.signingUrl, /docusign/);
+  // Sobre creado correctamente en DocuSign (JWT, PDF con anclas, firma embebida, webhook)
+  assert.equal(dsState.jwt.iss, 'ik'); assert.equal(dsState.jwt.sub, 'uid'); assert.equal(dsState.jwt.aud, DS.authHost); assert.match(dsState.jwt.scope, /impersonation/);
+  const env = dsState.envelopes[0], signer = env.recipients.signers[0];
+  assert.equal(Buffer.from(env.documents[0].documentBase64, 'base64').subarray(0, 4).toString(), '%PDF');
+  assert.equal(signer.email, 'ana@mail.co'); assert.equal(signer.clientUserId, `app-${appId}`);
+  assert.equal(signer.tabs.signHereTabs[0].anchorString, '/firma_solicitante/');
+  assert.equal(env.eventNotification.url, 'http://app.test/api/webhooks/docusign'); assert.equal(env.status, 'sent');
+  assert.equal(dsState.views.at(-1).returnUrl, 'http://app.test/aplicar.html?docusign=1');
+  // Reintento reutiliza el mismo sobre
+  assert.equal((await sign({ consents: legal })).s, 200); assert.equal(dsState.envelopes.length, 1);
+  // No se puede enviar sin completar la firma (no se confía en el parámetro de retorno)
+  assert.equal((await call('POST', `/api/applications/${appId}/submit`, {}, H())).s, 409);
+  dsState.status = 'completed';
+  const ok = await call('POST', `/api/applications/${appId}/submit`, {}, H());
+  assert.equal(ok.s, 200, JSON.stringify(ok.b)); assert.equal(ok.b.reference, `SOL-${String(appId).padStart(6, '0')}`);
+  assert.equal((await call('POST', `/api/applications/${appId}/submit`, {}, H())).b.already, true); // idempotente
   assert.equal((await call('PUT', `/api/applications/${appId}/sections/personal`, personal, H())).s, 409); // ya enviada
 });
 
 test('revisión admin: verificaciones bloquean la aprobación', async () => {
   assert.equal((await call('GET', '/api/admin/applications')).s, 401);
   const d = (await call('GET', `/api/admin/applications/${appId}`, null, A)).b;
-  assert.equal(d.consents.length, 7); assert.equal(d.checks.length, 11);
+  assert.equal(d.consents.length, 7); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
+  assert.deepEqual(d.files.filter((f) => f.kind.startsWith('docusign_')).map((f) => f.kind).sort(), ['docusign_certificado', 'docusign_firmado']);
+  assert.equal(d.signature.status, 'completado');
   assert.ok(d.files.every((f) => f.url.startsWith('/api/files/')));
   assert.equal((await fetch(base + d.files[0].url)).status, 200);
   assert.equal((await fetch(base + d.files[0].url.replace(/sig=.{4}/, 'sig=0000'))).status, 403);
@@ -260,4 +304,31 @@ test('retención y supresión (habeas data)', async () => {
   // supresión a solicitud: bloqueada si hay contrato
   assert.equal((await call('POST', `/api/admin/applications/${appId}/erase`, { reason: 'solicitud del titular' }, A)).s, 409);
   assert.equal((await call('POST', `/api/admin/applications/${fresh.id}/erase`, { reason: '' }, A)).s, 400);
+});
+
+test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', async () => {
+  const mk = (await call('POST', '/api/applications', { vehicle: 'nammi-430-plus' })).b, Hh = { 'x-app-token': mk.token };
+  await call('PUT', `/api/applications/${mk.id}/sections/personal`, { ...personal, docNumber: '999888777', email: 'luis@mail.co' }, Hh);
+  // Atajo: expediente completo por SQL/archivos mínimos
+  const sec = (n, b) => call('PUT', `/api/applications/${mk.id}/sections/${n}`, b, Hh);
+  await sec('apps', { apps: [{ platform: 'didi', rating: 4.8, trips: 900, monthsActive: 10 }] });
+  await sec('domicilio', { address: 'Cl 1 # 2-3', neighborhood: 'B', city: 'Cali', housing: 'propietario', monthsAtAddress: 12 });
+  await sec('parqueadero', { type: 'propio', address: 'Cl 1 # 2-3', lat: 3.4, lng: -76.5 });
+  await sec('celular', { carrier: 'Tigo', plan: 'pospago', ownName: true, references: [{ name: 'A B', company: 'X', relationship: 'Cliente', phone: '3115550001' }, { name: 'C D', company: 'Y', relationship: 'Cliente', phone: '3115550002' }] });
+  await sec('vehiculos', { hasOtherVehicles: false });
+  for (const [kind, x] of [['cedula_frente'], ['cedula_reverso'], ['selfie_identidad'], ['licencia'], ['soporte_vivienda'], ['soporte_celular'], ['score_app', { platform: 'didi' }], ['selfie_domicilio', { lat: 3.4, lng: -76.5 }], ['parqueadero_foto', { lat: 3.4, lng: -76.5 }]])
+    assert.equal((await upload(`/api/applications/${mk.id}/files`, PNG, { kind, ...(x || {}) }, Hh)).s, 201, kind);
+  const legal = (await call('GET', '/api/legal')).b.consents.map((c) => c.id);
+  assert.equal((await call('POST', `/api/applications/${mk.id}/signature`, { consents: legal }, Hh)).s, 200);
+  const envId = `env-${dsState.n}`, raw = JSON.stringify({ event: 'envelope-completed', data: { envelopeId: envId } });
+  const hook = (sig) => fetch(base + '/api/webhooks/docusign', { method: 'POST', headers: { 'content-type': 'application/json', 'x-docusign-signature-1': sig }, body: raw });
+  assert.equal((await hook('malafirma')).status, 401);
+  dsState.status = 'sent';
+  const good = crypto.createHmac('sha256', 'hmac-secret').update(raw).digest('base64');
+  assert.equal((await hook(good)).status, 200);
+  assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'borrador'); // aún sin completar
+  dsState.status = 'completed';
+  assert.equal((await hook(good)).status, 200);
+  assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'enviada');
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 7);
 });

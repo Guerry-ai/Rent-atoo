@@ -30,8 +30,9 @@ export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
     audit(req, 'ver_solicitud', 'application', a.id);
     const { token_hash, ...rest } = a;
     res.json({ ...rest, data: JSON.parse(a.data), files,
-      consents: db.prepare('SELECT consent_id,text_version,text_sha256,signature_name,ip,accepted_at FROM consents WHERE application_id=?').all(a.id),
+      consents: db.prepare('SELECT consent_id,text_version,text_sha256,signature_name,ip,accepted_at,envelope_id FROM consents WHERE application_id=?').all(a.id),
       checks: db.prepare('SELECT * FROM checks WHERE application_id=? ORDER BY id').all(a.id).map((c) => ({ ...c, officialUrl: OFFICIAL[c.type] || null })),
+      signature: db.prepare('SELECT envelope_id,status,doc_sha256,text_version,simulated,created_at,completed_at FROM signatures WHERE application_id=? ORDER BY id DESC').get(a.id) || null,
       contract: db.prepare('SELECT id,unit_id,start_date,status FROM contracts WHERE application_id=?').get(a.id) || null });
   }));
 

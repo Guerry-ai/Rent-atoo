@@ -22,7 +22,7 @@ npm test
 | Módulo | Páginas | Descripción |
 |---|---|---|
 | Catálogo y simulador | `/` | Canon semanal, valor comercial y opciones de compra (ver reglas comerciales) |
-| Solicitud (KYC) | `aplicar.html` | Asistente por pasos con avance guardado: datos y licencia, cédula + selfie, score de apps (captura por plataforma), domicilio (selfie con nomenclatura + GPS + contrato/tradición), parqueadero (GPS + foto), línea celular a su nombre, 2+ referencias comerciales, otros vehículos, 7 autorizaciones (Ley 1581/1266) y declaración bajo juramento con firma |
+| Solicitud (KYC) | `aplicar.html` | Asistente por pasos con avance guardado: datos y licencia, cédula + selfie, score de apps (captura por plataforma), domicilio (selfie con nomenclatura + GPS + contrato/tradición), parqueadero (GPS + foto), línea celular a su nombre, 2+ referencias comerciales, otros vehículos, 7 autorizaciones (Ley 1581/1266) y declaración bajo juramento, **firmadas electrónicamente con DocuSign** (un PDF único; se guarda el firmado y el certificado de finalización, cifrados) |
 | Verificaciones | `admin.html` | 5 externas (antecedentes judiciales Policía, Contraloría, Procuraduría, SIMIT, DataCrédito) + 6 manuales; la aprobación se bloquea con verificaciones pendientes/hallazgos salvo `override` justificado |
 | Contrato y estado de cuenta | `portal.html` | Cargos semanales, abonos acumulados, saldo vencido, % de propiedad |
 | Pagos | `portal.html` | Wompi (checkout con PSE/tarjeta/Nequi). Webhook `POST /api/webhooks/wompi` con verificación de checksum, monto e idempotencia |
@@ -39,8 +39,14 @@ npm test
 - **Archivos cifrados en reposo** con AES-256-GCM (clave `FILE_ENC_KEY`); se sirven descifrados por URL firmada de 15 min. No hay rotación de clave automática.
 - **Retención/supresión:** borradores > 30 días se eliminan; solicitudes rechazadas > 180 días se anonimizan y se borran sus archivos (diario y manual desde Auditoría); supresión a solicitud del titular `POST /api/admin/applications/:id/erase`. Nunca se tocan solicitudes con contrato. **Plazos a validar con asesoría legal.**
 
+## Firma electrónica (DocuSign)
+Flujo: el solicitante acepta cada autorización → el backend genera el PDF y crea el sobre (firma embebida, `clientUserId`) → redirige a DocuSign → al volver, el backend **consulta a DocuSign** que el sobre esté `completed` (no confía en la URL), descarga el PDF firmado y el certificado, registra los consentimientos con el `envelopeId` y envía la solicitud. El webhook de Connect (`POST /api/webhooks/docusign`, HMAC obligatorio) hace lo mismo si el usuario cierra el navegador.
+
+Configuración (JWT Grant): `DOCUSIGN_INTEGRATION_KEY`, `DOCUSIGN_USER_ID`, `DOCUSIGN_ACCOUNT_ID`, `DOCUSIGN_PRIVATE_KEY` (PEM RSA; `\n` permitido), `DOCUSIGN_CONNECT_HMAC_KEY`; sandbox por defecto (`DOCUSIGN_AUTH_HOST=account-d.docusign.com`, `DOCUSIGN_BASE_URL=https://demo.docusign.net/restapi`); en producción `account.docusign.com` y el `base_uri` de la cuenta. Hay que otorgar el consentimiento de impersonación una vez, activar Connect con HMAC y apuntarlo a `<BASE_URL>/api/webhooks/docusign`. `DOCUSIGN_SIMULATE=1` simula la firma **solo en desarrollo** (el panel la marca como SIMULADA). Sin configuración ni simulación, la solicitud no puede enviarse.
+
 ## Pendientes (requieren credenciales, contratos o datos externos)
 - **Wompi:** llaves y URL de eventos.
+- **DocuSign:** credenciales de la cuenta, consentimiento JWT y Connect con HMAC (la integración está probada contra un DocuSign simulado, no contra el servicio real).
 - **Verificaciones externas** (Policía, Contraloría, Procuraduría, SIMIT, DataCrédito): convenio/proveedor; integrar en `backend/src/providers.js`. Hoy se registran manualmente.
 - **Revisión legal** de `backend/src/legal.js`, plazos de retención y tasa frente a usura.
 - **Datos oficiales** de especificaciones técnicas y plan de mantenimiento.

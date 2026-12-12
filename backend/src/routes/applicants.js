@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { legalTexts, LEGAL_VERSION } from '../legal.js';
+import { startSigning, finalizeSigning } from '../signing.js';
 import { bad, wrap, sha256, newToken, safeEq, limiter } from '../lib.js';
 
 const APP_KINDS = ['cedula_frente', 'cedula_reverso', 'selfie_identidad', 'licencia', 'score_app', 'selfie_domicilio',
@@ -98,7 +99,8 @@ export function validators(cfg) {
   };
 }
 
-export function applicantRoutes({ db, cfg, uploader, fileUrl, removeFile, saveFile }) {
+export function applicantRoutes(ctx) {
+  const { db, cfg, uploader, fileUrl, removeFile, saveFile, ds } = ctx;
   const r = Router(), V = validators(cfg);
   const legal = () => legalTexts(cfg.company);
 
@@ -130,7 +132,8 @@ export function applicantRoutes({ db, cfg, uploader, fileUrl, removeFile, saveFi
   r.get('/applications/:id', own, wrap((req, res) => {
     const a = req.appRow, v = db.prepare('SELECT slug,brand,model FROM vehicles WHERE id=?').get(a.vehicle_id);
     res.json({ id: a.id, status: a.status, vehicle: v, weeks: a.weeks, weeklyRent: a.weekly_payment, commercialValue: a.price, discountPct: a.discount_pct, purchaseEa: a.annual_rate,
-      data: JSON.parse(a.data), files: filesOf(a.id), missing: missing(a) });
+      data: JSON.parse(a.data), files: filesOf(a.id), missing: missing(a), signingAvailable: ds.available,
+      signature: db.prepare('SELECT envelope_id envelopeId, status FROM signatures WHERE application_id=? ORDER BY id DESC').get(a.id) || null });
   }));
 
   r.put('/applications/:id/sections/:name', own, wrap((req, res) => {
@@ -166,27 +169,21 @@ export function applicantRoutes({ db, cfg, uploader, fileUrl, removeFile, saveFi
     res.status(201).json({ id: fid, kind, meta });
   }));
 
-  r.post('/applications/:id/submit', own, wrap((req, res) => {
+  // 1) Valida que el expediente esté completo y abre la firma de autorizaciones en DocuSign.
+  r.post('/applications/:id/signature', own, wrap(async (req, res) => {
     editable(req);
     const a = req.appRow, m = missing(a);
     if (m.sections.length || m.files.length) throw bad(`Falta completar: ${[...m.sections, ...m.files].join(', ')}`);
-    const d = JSON.parse(a.data), texts = legal(), sigName = String(req.body?.signatureName || '');
-    if (norm(sigName) !== norm(d.personal.fullName)) throw bad('La firma debe coincidir con tu nombre completo');
-    const accepted = new Set(req.body?.consents || []);
-    const lacking = texts.filter((t) => !accepted.has(t.id));
-    if (lacking.length) throw bad(`Debes aceptar: ${lacking.map((t) => t.title).join('; ')}`);
-    const apps = new Set(d.apps.apps.map((x) => x.platform)), shots = new Set(filesOf(a.id).filter((f) => f.kind === 'score_app').map((f) => f.meta.platform));
+    const d = JSON.parse(a.data), apps = new Set(d.apps.apps.map((x) => x.platform));
+    const shots = new Set(filesOf(a.id).filter((f) => f.kind === 'score_app').map((f) => f.meta.platform));
     for (const p of apps) if (!shots.has(p)) throw bad(`Falta la captura de calificación de ${p}`);
-    db.exec('BEGIN');
-    try {
-      const ci = db.prepare('INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name,ip,user_agent) VALUES (?,?,?,?,?,?,?)');
-      for (const t of texts) ci.run(a.id, t.id, LEGAL_VERSION, sha256(t.text), sigName, req.ip, String(req.get('user-agent') || '').slice(0, 200));
-      const ch = db.prepare('INSERT OR IGNORE INTO checks (application_id,type,category) VALUES (?,?,?)');
-      for (const [t, c] of CHECKS) ch.run(a.id, t, c);
-      db.prepare("UPDATE applications SET status='enviada', submitted_at=datetime('now'), updated_at=datetime('now') WHERE id=?").run(a.id);
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); throw e; }
-    res.json({ ok: true, status: 'enviada', reference: `SOL-${String(a.id).padStart(6, '0')}` });
+    const vname = db.prepare('SELECT brand,model FROM vehicles WHERE id=?').get(a.vehicle_id);
+    res.json(await startSigning(ctx, { ...a, vehicle_name: `${vname.brand} ${vname.model}` }, { consents: req.body?.consents, ip: req.ip, userAgent: req.get('user-agent') }));
+  }));
+
+  // 2) Al volver de DocuSign: confirma con DocuSign que el sobre está completado y envía la solicitud.
+  r.post('/applications/:id/submit', own, wrap(async (req, res) => {
+    res.json(await finalizeSigning(ctx, req.appRow.id));
   }));
   return r;
 }

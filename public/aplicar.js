@@ -84,7 +84,7 @@ const STEPS = [
     save: async () => { if (tmp.has == null) throw new Error('Indica si posees otros vehículos'); const vehicles = tmp.has ? readVeh() : []; await putSection('vehiculos', { hasOtherVehicles: tmp.has, vehicles }); tmp.veh = vehicles.length ? vehicles : [{}]; } },
   { t: 'Autorizaciones y juramento', s: 'Lee y acepta cada autorización. Sin ellas no podemos validar tu perfil.', render: () =>
       legal.consents.map((c) => `<div><b>${esc(c.title)}</b><div class="legal">${esc(c.text)}</div><div class="chk"><input type="checkbox" data-c="${c.id}"><span>Acepto</span></div></div>`).join('') +
-      input('signatureName', 'Firma: escribe tu nombre completo', '') + '<p class="small">Al enviar, se registra fecha, hora, dirección IP y la versión del texto aceptado.</p>',
+      '<p class="small">Al continuar se abrirá <b>DocuSign</b> para que firmes electrónicamente un único documento con estas autorizaciones y tu declaración. Se conserva el documento firmado y su certificado de finalización.</p>',
     final: true },
 ];
 const readApps = () => [...document.querySelectorAll('[data-i]')].map((c) => { const o = Object.fromEntries([...c.querySelectorAll('[name]')].map((e) => [e.name, e.value])); num(o, 'rating', 'trips', 'monthsActive', 'acceptance'); return o; });
@@ -106,7 +106,7 @@ function show() {
   const st = STEPS[idx];
   $('#pl').textContent = `Paso ${idx + 1} de ${STEPS.length}`; $('#pb').style.width = `${((idx + 1) / STEPS.length) * 100}%`;
   $('#step').innerHTML = `<h2>${st.t}</h2><p class="sub">${st.s}</p><div id="f">${st.render(st.section ? S.data[st.section] : undefined)}</div>`;
-  $('#back').style.visibility = idx ? 'visible' : 'hidden'; $('#next').textContent = st.final ? 'Firmar y enviar solicitud' : 'Continuar';
+  $('#back').style.visibility = idx ? 'visible' : 'hidden'; $('#next').textContent = st.final ? 'Firmar con DocuSign' : 'Continuar';
   st.bind?.();
   document.querySelectorAll('.up').forEach((u) => {
     const [inp, btn] = [u.querySelector('input'), u.querySelector('button')]; btn.onclick = () => inp.click();
@@ -129,11 +129,10 @@ $('#next').onclick = async () => {
   const st = STEPS[idx], b = $('#next'); b.disabled = true; $('#err')?.remove();
   try {
     if (st.final) {
+      if (!S.signingAvailable) throw new Error('La firma electrónica no está disponible en este momento. Intenta más tarde.');
       const consents = [...document.querySelectorAll('[data-c]')].filter((c) => c.checked).map((c) => c.dataset.c);
-      const r = await api(`/api/applications/${S.id}/submit`, { method: 'POST', headers: hdr(), body: { consents, signatureName: $('[name=signatureName]').value } });
-      localStorage.removeItem(LS);
-      $('#step').innerHTML = `<h2>¡Solicitud enviada! 🎉</h2><p class="sub">Tu referencia es <b>${r.reference}</b>. Validaremos tu información y te contactaremos al celular registrado.</p>`;
-      document.querySelector('.foot').remove(); return;
+      const r = await api(`/api/applications/${S.id}/signature`, { method: 'POST', headers: hdr(), body: { consents } });
+      location.href = r.signingUrl; return;
     }
     await st.save?.();
     for (const k of st.need || []) if (!fileOf(k)) throw new Error('Sube todos los documentos para continuar');
@@ -154,5 +153,18 @@ $('#next').onclick = async () => {
     S = { id: c.id, token: c.token }; await reload();
   }
   localStorage.setItem(LS, JSON.stringify({ id: S.id, token: S.token }));
+  if (url.get('docusign')) {
+    history.replaceState(null, '', location.pathname);
+    const ev = url.get('event'), last = STEPS.length - 1;
+    if (ev === 'signing_complete') {
+      try { const r = await api(`/api/applications/${S.id}/submit`, { method: 'POST', headers: hdr() }); localStorage.removeItem(LS);
+        $('#step').innerHTML = `<h2>¡Solicitud enviada! 🎉</h2><p class="sub">Tu referencia es <b>${r.reference || 'registrada'}</b>. Firmaste con DocuSign; validaremos tu información y te contactaremos al celular registrado.</p>`;
+        document.querySelector('.foot').remove(); return; }
+      catch (e) { idx = last; show(); err(e.message); return; }
+    }
+    idx = last; show();
+    err({ decline: 'Rechazaste la firma. Puedes intentarlo de nuevo.', cancel: 'Cancelaste la firma. Puedes retomarla cuando quieras.', ttl_expired: 'El enlace de firma expiró. Inicia la firma de nuevo.' }[ev] || 'La firma no se completó. Inicia la firma de nuevo.');
+    return;
+  }
   show();
 })().catch((e) => { $('#step').innerHTML = `<p class="err">${esc(e.message)}</p>`; });
