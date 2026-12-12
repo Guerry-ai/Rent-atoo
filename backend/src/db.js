@@ -135,6 +135,42 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
     CREATE TABLE IF NOT EXISTS acc_periods (
       period TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'cerrado', changed_by TEXT, changed_at TEXT NOT NULL DEFAULT (datetime('now')));
 
+    -- Integraciones externas: claves de API para sistemas aliados, bitácora, telemetría y pedidos al marketplace
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, prefix TEXT UNIQUE NOT NULL, key_hash TEXT NOT NULL, scopes TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1, last_used_at TEXT, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE IF NOT EXISTS integration_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, direction TEXT NOT NULL CHECK (direction IN ('in','out')), kind TEXT NOT NULL,
+      status TEXT NOT NULL, ref TEXT, detail TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE INDEX IF NOT EXISTS integration_events_p ON integration_events(provider, id);
+    CREATE TABLE IF NOT EXISTS telemetry (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, unit_id INTEGER NOT NULL REFERENCES units(id), ts TEXT NOT NULL, odometer INTEGER, soc REAL, lat REAL, lng REAL,
+      speed REAL, charging INTEGER, faults TEXT, UNIQUE(unit_id, ts));
+    CREATE TABLE IF NOT EXISTS telemetry_last (
+      unit_id INTEGER PRIMARY KEY REFERENCES units(id), ts TEXT NOT NULL, odometer INTEGER, soc REAL, lat REAL, lng REAL, speed REAL, charging INTEGER, faults TEXT);
+    CREATE TABLE IF NOT EXISTS part_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, part_id INTEGER NOT NULL REFERENCES parts(id), center_id INTEGER NOT NULL REFERENCES service_centers(id),
+      qty INTEGER NOT NULL CHECK (qty > 0), supplier TEXT, external_ref TEXT, unit_cost INTEGER, status TEXT NOT NULL DEFAULT 'solicitada',
+      note TEXT, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')), received_at TEXT);
+
+    -- Conciliación y auditoría de pagos
+    CREATE TABLE IF NOT EXISTS recon_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, file_name TEXT, file_sha256 TEXT, period_from TEXT, period_to TEXT, summary TEXT NOT NULL DEFAULT '{}',
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE TABLE IF NOT EXISTS recon_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL REFERENCES recon_runs(id), reference TEXT, status TEXT NOT NULL, severity TEXT NOT NULL,
+      our_amount INTEGER, their_amount INTEGER, our_status TEXT, their_status TEXT, their_id TEXT, payment_id INTEGER, note TEXT,
+      resolution TEXT, resolved_by TEXT, resolved_at TEXT);
+    CREATE INDEX IF NOT EXISTS recon_items_run ON recon_items(run_id, status);
+
+    -- Gestión de cartera: acciones por parte
+    CREATE TABLE IF NOT EXISTS collection_actions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id),
+      party TEXT NOT NULL CHECK (party IN ('conductor','cobranza','centro_servicio','contabilidad','gerencia','juridico')),
+      type TEXT NOT NULL, note TEXT, status TEXT NOT NULL DEFAULT 'abierta' CHECK (status IN ('abierta','hecha','cancelada')), due_date TEXT,
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), done_by TEXT, done_at TEXT);
+    CREATE INDEX IF NOT EXISTS collection_actions_c ON collection_actions(contract_id, status);
+
     CREATE TABLE IF NOT EXISTS appointments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id),
       center_id INTEGER NOT NULL REFERENCES service_centers(id), scheduled_at TEXT NOT NULL, type TEXT NOT NULL,

@@ -13,7 +13,7 @@ export function eraseApplication(db, removeFile, id, { keepRow }) {
 }
 
 export function runRetention(db, cfg, removeFile) {
-  const out = { drafts: 0, rejected: 0 };
+  const out = { drafts: 0, rejected: 0, telemetry: db.prepare("DELETE FROM telemetry WHERE ts < strftime('%Y-%m-%dT%H:%M:%SZ','now','-90 days')").run().changes };
   for (const a of db.prepare(`SELECT id FROM applications WHERE status='borrador' AND updated_at < datetime('now', ?)`).all(`-${cfg.retention.draftDays} days`))
     if (eraseApplication(db, removeFile, a.id, { keepRow: false })) out.drafts++;
   for (const a of db.prepare(`SELECT id FROM applications WHERE status='rechazada' AND full_name<>'[suprimido]' AND updated_at < datetime('now', ?)`).all(`-${cfg.retention.rejectedDays} days`))

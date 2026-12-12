@@ -1,11 +1,12 @@
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import { bad, wrap, sha256, safeEq, newToken } from '../lib.js';
-import { statement, creditPayment, today } from '../finance.js';
+import { statement, creditPayment, applyTransaction, today } from '../finance.js';
 import { inspectionView } from './fleet.js';
 import { actView } from '../acts.js';
 import { portalPartsRoutes } from './parts.js';
 import { portalKbRoutes } from './kb.js';
+import { logEvent, mapWompiStatus } from '../integrations.js';
 import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
 import { buildContractPdf } from '../contract-pdf.js';
 
@@ -79,6 +80,22 @@ export function portalRoutes(ctx) {
     res.status(201).json({ reference, amount, checkoutUrl: cfg.wompi.enabled ? wompiUrl(cfg, p) : null, simulated: !cfg.wompi.enabled });
   }));
 
+  // Historial de pagos del conductor (todos los intentos, con su estado) y verificación directa con Wompi de un pago pendiente.
+  r.get('/payments', wrap((req, res) => {
+    const rows = db.prepare('SELECT reference,amount,status,method,provider_tx txId,created_at createdAt,updated_at updatedAt FROM payments WHERE contract_id=? ORDER BY id DESC LIMIT 200').all(req.contract.id);
+    const ok = rows.filter((x) => x.status === 'aprobado');
+    res.json({ payments: rows, totals: { approved: ok.reduce((s, x) => s + x.amount, 0), count: ok.length, pending: rows.filter((x) => x.status === 'pendiente').length },
+      receipts: ok.map((x) => x.reference) });
+  }));
+  r.post('/payments/:reference/refresh', wrap(async (req, res) => {
+    const p = db.prepare('SELECT * FROM payments WHERE reference=? AND contract_id=?').get(String(req.params.reference), req.contract.id);
+    if (!p) throw bad('Pago no encontrado', 404);
+    if (p.status === 'aprobado' || !ctx.wompi) return res.json({ status: p.status, checked: false });
+    const tx = (await ctx.wompi.byReference(p.reference)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if (tx && mapWompiStatus(tx.status)) applyTransaction(db, cfg, p, tx);
+    res.json({ status: db.prepare('SELECT status FROM payments WHERE id=?').get(p.id).status, checked: true });
+  }));
+
   // Solo desarrollo/pruebas (PAYMENTS_SIMULATE=1 y sin credenciales Wompi).
   r.post('/pay/simulate', wrap((req, res) => {
     if (!cfg.payments.simulate || cfg.wompi.enabled) throw bad('No disponible', 404);
@@ -146,18 +163,14 @@ export function webhookRoute({ db, cfg }) {
     if (!sig || !Array.isArray(sig.properties) || !sig.checksum || ev.timestamp == null) throw bad('Evento inválido', 400);
     const get = (path) => path.split('.').reduce((o, k) => o?.[k], ev.data);
     const concat = sig.properties.map((p) => String(get(p) ?? '')).join('') + ev.timestamp + cfg.wompi.eventsSecret;
-    if (!safeEq(crypto.createHash('sha256').update(concat).digest('hex'), String(sig.checksum).toLowerCase())) throw bad('Firma inválida', 401);
+    if (!safeEq(crypto.createHash('sha256').update(concat).digest('hex'), String(sig.checksum).toLowerCase())) { logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook', status: 'rechazado', detail: 'firma inválida' }); throw bad('Firma inválida', 401); }
     const tx = ev.data?.transaction;
     if (ev.event !== 'transaction.updated' || !tx) return res.json({ ok: true, ignored: true });
     const p = db.prepare('SELECT * FROM payments WHERE reference=?').get(String(tx.reference));
-    if (!p) return res.json({ ok: true, ignored: true });
-    if (tx.amount_in_cents !== p.amount * 100 || tx.currency !== cfg.currency) {
-      db.prepare("UPDATE payments SET status='error_monto', updated_at=datetime('now') WHERE id=? AND status<>'aprobado'").run(p.id);
-      return res.json({ ok: true, mismatch: true });
-    }
-    const map = { APPROVED: 'aprobado', DECLINED: 'rechazado', VOIDED: 'anulado', ERROR: 'error', PENDING: 'pendiente' };
-    if (tx.status === 'APPROVED') creditPayment(db, p, { txId: tx.id, method: tx.payment_method_type });
-    else if (map[tx.status]) db.prepare("UPDATE payments SET status=?, provider_tx=?, method=?, updated_at=datetime('now') WHERE id=? AND status<>'aprobado'").run(map[tx.status], tx.id ?? null, tx.payment_method_type ?? null, p.id);
+    if (!p) { logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook', status: 'ignorado', ref: String(tx.reference), detail: 'referencia desconocida' }); return res.json({ ok: true, ignored: true }); }
+    const out = applyTransaction(db, cfg, p, tx);
+    logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook', status: out.mismatch ? 'error' : 'ok', ref: p.reference, detail: `${tx.status}${out.mismatch ? ' · monto/moneda no coinciden' : ''}` });
+    if (out.mismatch) return res.json({ ok: true, mismatch: true });
     res.json({ ok: true });
   }));
   return r;

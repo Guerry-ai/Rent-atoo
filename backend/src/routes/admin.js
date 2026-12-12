@@ -42,7 +42,7 @@ export function adminRoutes({ db, cfg, fileUrl, provider, removeFile }) {
     if (!a || a.status === 'borrador') throw bad('No encontrada', 404);
     const out = [];
     for (const c of db.prepare("SELECT * FROM checks WHERE application_id=? AND category='externa' AND status='pendiente'").all(a.id)) {
-      const p = await provider(c.type, { docType: JSON.parse(a.data).personal.docType, docNumber: a.doc_number, fullName: a.full_name });
+      const p = await provider(c.type, { checkId: c.id, docType: JSON.parse(a.data).personal.docType, docNumber: a.doc_number, fullName: a.full_name });
       if (p) { db.prepare("UPDATE checks SET status=?,notes=?,report_ref=?,checked_by='proveedor',checked_at=datetime('now') WHERE id=?").run(p.status, p.notes ?? null, p.reportRef ?? null, c.id); out.push({ type: c.type, status: p.status }); }
       else out.push({ type: c.type, status: 'pendiente', note: 'Sin proveedor configurado: verificación manual' });
     }

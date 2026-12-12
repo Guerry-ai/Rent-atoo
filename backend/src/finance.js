@@ -48,3 +48,15 @@ export function creditPayment(db, payment, { txId, method }) {
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
+
+// Aplica una transacción de Wompi (webhook o consulta directa) a un pago propio. Idempotente; nunca degrada un pago aprobado.
+export function applyTransaction(db, cfg, p, tx) {
+  if (tx.amount_in_cents !== p.amount * 100 || tx.currency !== cfg.currency) {
+    db.prepare("UPDATE payments SET status='error_monto', updated_at=datetime('now') WHERE id=? AND status<>'aprobado'").run(p.id);
+    return { mismatch: true };
+  }
+  const map = { APPROVED: 'aprobado', DECLINED: 'rechazado', VOIDED: 'anulado', ERROR: 'error', PENDING: 'pendiente' };
+  if (tx.status === 'APPROVED') creditPayment(db, p, { txId: tx.id, method: tx.payment_method_type });
+  else if (map[tx.status]) db.prepare("UPDATE payments SET status=?, provider_tx=?, method=?, updated_at=datetime('now') WHERE id=? AND status<>'aprobado'").run(map[tx.status], tx.id ?? null, tx.payment_method_type ?? null, p.id);
+  return { mismatch: false };
+}

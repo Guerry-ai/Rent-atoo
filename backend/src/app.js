@@ -17,6 +17,10 @@ import { partsRoutes } from './routes/parts.js';
 import { kbRoutes } from './routes/kb.js';
 import { syncAccounting } from './accounting.js';
 import { accountingRoutes } from './routes/accounting.js';
+import { reconciliationRoutes } from './routes/reconciliation.js';
+import { managementRoutes } from './routes/management.js';
+import { publicApi, integrationAdminRoutes } from './routes/integrations.js';
+import { makeWompiClient, makeChecksProvider, makeMarketplace } from './integrations.js';
 import { makeLlm } from './llm.js';
 import { docusignWebhook } from './signing.js';
 import { buildContractPdf } from './contract-pdf.js';
@@ -27,7 +31,7 @@ const vehicleOut = (v) => v && { ...v, features: JSON.parse(v.features || '[]'),
 export function loadConfig(o = {}) {
   const e = process.env;
   const wompi = { publicKey: e.WOMPI_PUBLIC_KEY, integritySecret: e.WOMPI_INTEGRITY_SECRET, eventsSecret: e.WOMPI_EVENTS_SECRET,
-    checkoutUrl: e.WOMPI_CHECKOUT_URL || 'https://checkout.wompi.co/p/', ...o.wompi };
+    checkoutUrl: e.WOMPI_CHECKOUT_URL || 'https://checkout.wompi.co/p/', apiUrl: e.WOMPI_API_URL || 'https://production.wompi.co/v1', privateKey: e.WOMPI_PRIVATE_KEY, ...o.wompi };
   wompi.enabled = !!(wompi.publicKey && wompi.integritySecret);
   return { uploadDir: e.UPLOAD_DIR || 'data/uploads', fileKey: parseKey(e.FILE_ENC_KEY), urlSecret: e.URL_SECRET || crypto.randomBytes(32).toString('hex'),
     retention: { draftDays: Number(e.RETENTION_DRAFT_DAYS) || 30, rejectedDays: Number(e.RETENTION_REJECTED_DAYS) || 180 }, currency: 'COP', minAge: 21,
@@ -35,6 +39,8 @@ export function loadConfig(o = {}) {
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]',
       repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' },
+    checks: { url: e.CHECKS_API_URL, apiKey: e.CHECKS_API_KEY, ...o.checks },
+    marketplace: { url: e.MARKETPLACE_API_URL, apiKey: e.MARKETPLACE_API_KEY, ...o.marketplace },
     accounting: { vatRate: Number(e.ACCOUNTING_VAT_RATE) || 0, ...o.accounting },
     llm: { apiKey: e.LLM_API_KEY, model: e.LLM_MODEL || 'claude-sonnet-5-5', baseUrl: e.LLM_BASE_URL, ...o.llm }, ...o, wompi,
     docusign: { integrationKey: e.DOCUSIGN_INTEGRATION_KEY, userId: e.DOCUSIGN_USER_ID, accountId: e.DOCUSIGN_ACCOUNT_ID, hmacKey: e.DOCUSIGN_CONNECT_HMAC_KEY,
@@ -55,6 +61,7 @@ export function createApp(db, opts = {}) {
     next();
   });
   app.use('/api/webhooks/docusign', express.raw({ type: () => true, limit: '2mb' }));
+  app.use('/api/v1', express.json({ limit: '1mb' })); // lotes de telemetría
   app.use(express.json({ limit: '100kb' }));
   app.use(express.static(path.join(__dir, '../../public')));
 
@@ -73,7 +80,8 @@ export function createApp(db, opts = {}) {
   app.locals.runAccounting = () => syncAccounting(db, { vatRate: cfg.accounting.vatRate });
   app.locals.runRetention = () => runRetention(db, cfg, removeFile);
   const ds = makeDocusign(cfg.docusign);
-  const ctx = { db, cfg, ds, llm: makeLlm(cfg.llm), uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
+  const checksProvider = makeChecksProvider(cfg, db);
+  const ctx = { db, cfg, ds, llm: makeLlm(cfg.llm), uploader, fileUrl, saveFile, removeFile, provider: checksProvider || makeProvider(opts.providers), wompi: makeWompiClient(cfg, db), marketplace: makeMarketplace(cfg, db) };
 
   // Archivos privados: URL firmada de 15 min (el panel/portal la obtiene ya autenticado). Soporta Range para video.
   app.get('/api/files/:id', wrap((req, res) => {
@@ -113,6 +121,7 @@ export function createApp(db, opts = {}) {
   app.use('/api', applicantRoutes(ctx));
   app.use('/api/webhooks/docusign', docusignWebhook(ctx));
   app.use('/api/webhooks', webhookRoute(ctx));
+  app.use('/api/v1', publicApi(ctx));
   app.use('/api/portal', portalRoutes(ctx));
   app.use('/api/auth', authRoutes(ctx));
   app.use('/api/admin', authMiddleware(db));
@@ -121,6 +130,9 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', partsRoutes(ctx));
   app.use('/api/admin', kbRoutes(ctx));
   app.use('/api/admin', accountingRoutes(ctx));
+  app.use('/api/admin', reconciliationRoutes(ctx));
+  app.use('/api/admin', managementRoutes(ctx));
+  app.use('/api/admin', integrationAdminRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

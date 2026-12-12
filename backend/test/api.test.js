@@ -596,3 +596,178 @@ test('contabilidad: asientos desde el estado de cuenta e inventario, periodos, r
   assert.equal(bal('413595'), -100000); assert.equal(bal('240805'), -19000);
   assert.equal(bal('280505'), -(300000 - 119000)); assert.equal(bal('130505'), 0); assert.equal(bal('111005'), 300000);
 });
+
+// ---------- Integraciones, historial/pasarela de pago, conciliación y gestión de cartera ----------
+const mock = { wompi: [], mkt: [], checks: [], wompiTx: new Map(), checkMode: 'sin_hallazgos' };
+const mockSrv = http.createServer((req, res) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => {
+  const body = ch.length ? JSON.parse(Buffer.concat(ch).toString()) : null, u = new URL(req.url, 'http://x'), send = (o, s = 200) => { res.writeHead(s, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (u.pathname === '/v1/transactions') { mock.wompi.push({ auth: req.headers.authorization, ref: u.searchParams.get('reference') }); const t = mock.wompiTx.get(u.searchParams.get('reference')); return send({ data: t ? [t] : [] }); }
+  if (u.pathname === '/mkt/parts/search') return send([{ sku: 'RA-PAST-DEL-01', name: 'Pastillas', price: 200000, currency: 'COP', leadDays: 3, supplier: 'ProveedorX', stock: 10 }]);
+  if (u.pathname === '/mkt/orders') { mock.mkt.push({ auth: req.headers.authorization, body }); return send({ orderId: 'EXT-' + body.externalRef, status: 'confirmada' }); }
+  if (u.pathname === '/chk/verify') { mock.checks.push({ auth: req.headers.authorization, body }); return send(mock.checkMode === 'pendiente' ? { status: 'pendiente', reportRef: 'P1' } : { status: mock.checkMode, notes: 'ok', reportRef: 'R-1' }); }
+  send({ error: 'nf' }, 404);
+}); }).listen(0);
+const mp = mockSrv.address().port;
+const app2 = createApp(db, { uploadDir: dir, fileKey: crypto.randomBytes(32), baseUrl: 'http://app.test', accounting: { vatRate: 0 },
+  wompi: { ...wompi, apiUrl: `http://localhost:${mp}/v1` }, marketplace: { url: `http://localhost:${mp}/mkt`, apiKey: 'mk-secret' }, checks: { url: `http://localhost:${mp}/chk`, apiKey: 'ck-secret' } }).listen(0);
+const base2 = `http://localhost:${app2.address().port}`;
+test.after(() => { app2.close(); mockSrv.close(); });
+const call2 = async (m, p, body, h = {}) => { const r = await fetch(base2 + p, { method: m, headers: { ...J, ...h }, body: body ? JSON.stringify(body) : undefined }); return { s: r.status, b: await r.json().catch(() => null) }; };
+
+test('historial de pagos del conductor y verificación directa con la pasarela Wompi', async () => {
+  const P = { 'x-portal': contract.portalToken };
+  const pay = (await call2('POST', '/api/portal/pay', { amount: 100000 }, P)).b;
+  let h = (await call2('GET', '/api/portal/payments', null, P)).b;
+  assert.equal(h.payments.find((x) => x.reference === pay.reference).status, 'pendiente'); assert.ok(h.totals.pending >= 1);
+  // sin transacción en Wompi: sigue pendiente
+  assert.equal((await call2('POST', `/api/portal/payments/${pay.reference}/refresh`, null, P)).b.status, 'pendiente');
+  // monto distinto → no se acredita
+  mock.wompiTx.set(pay.reference, { id: 'tx-9', status: 'APPROVED', reference: pay.reference, amount_in_cents: 1, currency: 'COP', created_at: '2026-01-01' });
+  assert.equal((await call2('POST', `/api/portal/payments/${pay.reference}/refresh`, null, P)).b.status, 'error_monto');
+  const pay2 = (await call2('POST', '/api/portal/pay', { amount: 100000 }, P)).b;
+  mock.wompiTx.set(pay2.reference, { id: 'tx-10', status: 'APPROVED', reference: pay2.reference, amount_in_cents: 10000000, currency: 'COP', payment_method_type: 'PSE', created_at: '2026-01-01' });
+  const before = h.totals.approved;
+  assert.equal((await call2('POST', `/api/portal/payments/${pay2.reference}/refresh`, null, P)).b.status, 'aprobado');
+  assert.equal((await call2('POST', `/api/portal/payments/${pay2.reference}/refresh`, null, P)).b.checked, false); // idempotente
+  h = (await call2('GET', '/api/portal/payments', null, P)).b;
+  assert.equal(h.totals.approved, before + 100000); assert.ok(h.receipts.includes(pay2.reference));
+  assert.ok(mock.wompi.every((x) => x.auth === `Bearer ${wompi.publicKey}`));
+  assert.equal((await call2('GET', '/api/portal/payments', null, { 'x-portal': contract.contractId + '.bad' })).s, 401);
+  assert.equal((await call2('POST', '/api/portal/payments/NOEXISTE/refresh', null, P)).s, 404);
+  // el webhook y las consultas quedan en la bitácora
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM integration_events WHERE provider='wompi' AND kind='consulta_transaccion'").get().n >= 3);
+});
+
+test('conciliación de pagos: reporte Wompi vs sistema, resolución y auditoría de integridad', async () => {
+  const { creditPayment } = await import('../src/finance.js');
+  const CT = { authorization: 'Bearer ' + (await login('cont@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) };
+  const mkPay = (ref, amount, approved) => { const id = Number(db.prepare("INSERT INTO payments (contract_id,reference,amount) VALUES (?,?,?)").run(contract.contractId, ref, amount).lastInsertRowid); if (approved) creditPayment(db, { id, contract_id: contract.contractId, reference: ref, amount }, { txId: 'W-' + ref, method: 'PSE' }); return id; };
+  mkPay('RC-OK', 200000, true); mkPay('RC-DIF', 300000, true); const pend = mkPay('RC-PEND', 150000, false); mkPay('RC-FALTA', 90000, true); mkPay('RC-OURS', 70000, true);
+  const today = new Date().toISOString().slice(0, 10);
+  const csv = ['Referencia;ID;Monto;Estado;Fecha;Método de pago', 'RC-OK;W-RC-OK;$ 200.000;APPROVED;x;PSE', 'RC-DIF;W-RC-DIF;310.000;APPROVED;x;PSE', 'RC-PEND;T-1;150.000;APPROVED;x;PSE', 'RC-DESC;T-2;50.000;APPROVED;x;PSE', 'RC-OURS;W-RC-OURS;70.000;DECLINED;x;PSE', 'RC-OK;W-RC-OK;200.000;APPROVED;x;PSE', 'RC-BAD;T-3;abc;APPROVED;x;PSE'].join('\r\n');
+
+  assert.equal((await call('POST', '/api/admin/reconciliation/runs', { csv }, an)).s, 403);
+  assert.equal((await call('POST', '/api/admin/reconciliation/runs', { csv: 'a,b\n1,2' }, CT)).s, 422);
+  const run = await call('POST', '/api/admin/reconciliation/runs', { csv, from: today, to: today }, CT); assert.equal(run.s, 201);
+  const det = (await call('GET', `/api/admin/reconciliation/runs/${run.b.id}`, null, CT)).b;
+  const st = (ref) => det.items.filter((i) => i.reference === ref).map((i) => i.status);
+  assert.deepEqual(st('RC-OK').sort(), ['conciliado', 'duplicado_en_wompi']);
+  assert.deepEqual(st('RC-DIF'), ['monto_diferente']); assert.deepEqual(st('RC-PEND'), ['aprobado_sin_acreditar']); assert.deepEqual(st('RC-DESC'), ['no_en_sistema']);
+  assert.deepEqual(st('RC-OURS'), ['acreditado_sin_aprobacion']); assert.deepEqual(st('RC-FALTA'), ['no_en_wompi']); assert.deepEqual(st('RC-BAD'), ['estado_invalido']);
+  assert.equal(det.items.find((i) => i.reference === 'RC-OURS').severity, 'critica');
+  assert.equal(det.items[0].severity, 'critica'); // ordenadas por gravedad
+
+  // resolución: acreditar solo lo aprobado en Wompi con monto idéntico; documentar siempre
+  const item = (ref) => det.items.find((i) => i.reference === ref && i.status !== 'conciliado');
+  assert.equal((await call('POST', `/api/admin/reconciliation/items/${item('RC-DIF').id}/resolve`, { resolution: 'acreditar', note: 'intento' }, CT)).s, 409);
+  assert.equal((await call('POST', `/api/admin/reconciliation/items/${item('RC-PEND').id}/resolve`, { resolution: 'acreditar', note: 'x' }, CT)).s, 400);
+  assert.equal((await call('POST', `/api/admin/reconciliation/items/${item('RC-PEND').id}/resolve`, { resolution: 'acreditar', note: 'Wompi aprobó, webhook perdido' }, CT)).s, 200);
+  assert.equal(db.prepare("SELECT status FROM payments WHERE id=?").get(pend).status, 'aprobado');
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM ledger WHERE payment_id=?").get(pend).n, 1);
+  assert.equal((await call('POST', `/api/admin/reconciliation/items/${item('RC-PEND').id}/resolve`, { resolution: 'descartar', note: 'otra vez' }, CT)).s, 409);
+  const rerun = (await call('GET', `/api/admin/reconciliation/runs?x=1`, null, CT)).b[0]; assert.ok(rerun.open >= 4);
+
+  // auditoría de integridad: pago aprobado sin abono y abono sin pago
+  const orphan = mkPay('RC-HUERFANO', 1000, false); db.prepare("UPDATE payments SET status='aprobado' WHERE id=?").run(orphan);
+  db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept) VALUES (?,'pago',?,500,'abono manual')").run(contract.contractId, today);
+  const au = (await call('GET', '/api/admin/reconciliation/audit', null, CT)).b;
+  assert.ok(au.findings.some((f) => f.code === 'aprobado_sin_abono' && f.sample.some((s) => s.reference === 'RC-HUERFANO')));
+  assert.ok(au.findings.some((f) => f.code === 'abono_sin_pago')); assert.equal(au.ok, false);
+  const sm = (await call('GET', '/api/admin/reconciliation/summary', null, CT)).b; assert.ok(sm.lastRun.summary.conciliado >= 1); assert.equal(sm.integrityOk, false);
+  // refresco directo de pendientes contra Wompi
+  const p3 = mkPay('RC-REFRESH', 120000, false); mock.wompiTx.set('RC-REFRESH', { id: 'tx-r', status: 'APPROVED', reference: 'RC-REFRESH', amount_in_cents: 12000000, currency: 'COP', created_at: 'z' });
+  const rf = (await call2('POST', '/api/admin/reconciliation/refresh-pending', null, CT)).b; assert.ok(rf.approved >= 1);
+  assert.equal(db.prepare('SELECT status FROM payments WHERE id=?').get(p3).status, 'aprobado');
+});
+
+test('gestión gerencial: cartera por conductor, acciones por parte y seguimiento', async () => {
+  createUser(db, { email: 'ger@ra.co', name: 'Gerente', role: 'gerente', password: PW });
+  const G = { authorization: 'Bearer ' + (await login('ger@ra.co')) }, sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) }, CT = { authorization: 'Bearer ' + (await login('cont@ra.co')) };
+  assert.equal((await call('GET', '/api/admin/management/portfolio', null, sv)).s, 403);
+  assert.equal((await call('GET', '/api/admin/management/portfolio', null, CT)).s, 403);
+  assert.equal((await call('GET', '/api/admin/applications', null, G)).s, 403);
+  db.prepare("UPDATE contracts SET status='activo' WHERE id=?").run(contract.contractId);
+  const old = new Date(Date.now() - 40 * 864e5).toISOString().slice(0, 10);
+  db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept) VALUES (?,'cargo',?,?,'Canon vencido de prueba')").run(contract.contractId, old, 99000000);
+  const pf = (await call('GET', '/api/admin/management/portfolio', null, G)).b;
+  const row = pf.rows.find((x) => x.contractId === contract.contractId); assert.ok(row);
+  const stm = (await call('GET', '/api/portal/statement', null, { 'x-portal': contract.portalToken })).b;
+  assert.equal(row.overdue, stm.totals.overdue); assert.ok(row.overdueDays > 0); assert.ok(row.stage);
+  assert.equal(pf.kpis.overdueTotal, pf.rows.reduce((s, x) => s + x.overdue, 0));
+  assert.equal(Object.values(pf.byStage).reduce((s, x) => s + x.amount, 0), pf.kpis.overdueTotal);
+  const d = (await call('GET', `/api/admin/management/drivers/${contract.contractId}`, null, G)).b;
+  assert.ok(d.suggested.some((x) => x.party === 'cobranza' && x.actions.length)); assert.ok(d.payments.length > 0);
+  if (['critica', 'recuperacion'].includes(row.stage)) assert.ok(d.suggested.some((x) => x.party === 'juridico'));
+  // acciones: validación, registro y cierre
+  assert.equal((await call('POST', '/api/admin/management/actions', { contractId: contract.contractId, party: 'otro', type: 'Llamar' }, G)).s, 400);
+  const act = await call('POST', '/api/admin/management/actions', { contractId: contract.contractId, party: 'cobranza', type: 'Llamar y pactar fecha de pago', dueDate: '2026-12-20' }, G); assert.equal(act.s, 201);
+  assert.equal((await call('GET', '/api/admin/management/actions?party=cobranza', null, G)).b.some((x) => x.id === act.b.id && x.holder), true);
+  assert.equal((await call('PATCH', `/api/admin/management/actions/${act.b.id}`, { status: 'hecha', note: 'Prometió pagar el viernes' }, G)).s, 200);
+  assert.equal((await call('PATCH', `/api/admin/management/actions/${act.b.id}`, { status: 'hecha' }, G)).s, 404); // ya cerrada
+  assert.equal((await call('GET', `/api/admin/management/drivers/${contract.contractId}`, null, G)).b.actions[0].status, 'hecha');
+});
+
+test('API de integraciones: claves, telemetría, marketplace y verificación de identidad/antecedentes', async () => {
+  const sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, G = { authorization: 'Bearer ' + (await login('ger@ra.co')) };
+  // claves de API: solo admin; se muestran una vez; alcances
+  assert.equal((await call2('POST', '/api/admin/integrations/keys', { name: 'x', scopes: ['telemetry'] }, sv)).s, 403);
+  assert.equal((await call2('POST', '/api/admin/integrations/keys', { name: 'x', scopes: ['root'] }, A)).s, 400);
+  const kt = (await call2('POST', '/api/admin/integrations/keys', { name: 'Gateway telemetría', scopes: ['telemetry'] }, A)).b;
+  const km = (await call2('POST', '/api/admin/integrations/keys', { name: 'Marketplace', scopes: ['marketplace'] }, A)).b;
+  const kc = (await call2('POST', '/api/admin/integrations/keys', { name: 'Verificación', scopes: ['checks'] }, A)).b;
+  assert.match(kt.key, /^rak_[a-f0-9]{10}_[a-f0-9]{48}$/);
+  const keys = (await call2('GET', '/api/admin/integrations/keys', null, A)).b; assert.ok(!JSON.stringify(keys).includes(kt.key.split('_')[2]));
+  const T = (k) => ({ authorization: 'Bearer ' + k });
+  assert.ok((await call2('GET', '/api/v1/openapi.json')).b.paths['/api/v1/telemetry']);
+
+  // telemetría
+  const vin = '1HGBH41JXMN109186', t0 = new Date(Date.now() - 3600e3).toISOString(), t1 = new Date(Date.now() - 1800e3).toISOString();
+  const body = { vin, readings: [{ ts: t0, odometer: 20000, soc: 80, lat: 4.65, lng: -74.05, speed: 40, charging: false }, { ts: t1, odometer: 20010, soc: 78.5, lat: 4.66, lng: -74.06, faults: ['P0A80'] },
+    { ts: t1, soc: 150 }, { ts: 'nope' }, { ts: new Date(Date.now() + 864e5).toISOString() }] };
+  assert.equal((await call2('POST', '/api/v1/telemetry', body)).s, 401);
+  assert.equal((await call2('POST', '/api/v1/telemetry', body, T(km.key))).s, 403);
+  assert.equal((await call2('POST', '/api/v1/telemetry', { ...body, vin: 'NOEXISTE' }, T(kt.key))).s, 404);
+  const ing = (await call2('POST', '/api/v1/telemetry', body, T(kt.key))).b;
+  assert.equal(ing.accepted, 2); assert.equal(ing.rejected.length, 3);
+  assert.equal((await call2('POST', '/api/v1/telemetry', body, T(kt.key))).b.duplicates, 2);
+  assert.equal(db.prepare('SELECT odometer FROM units WHERE vin=?').get(vin).odometer, 20010);
+  await call2('POST', '/api/v1/telemetry', { vin, readings: [{ ts: new Date(Date.now() - 7200e3).toISOString(), odometer: 100 }] }, T(kt.key));
+  assert.equal(db.prepare('SELECT odometer FROM units WHERE vin=?').get(vin).odometer, 20010); // nunca retrocede
+  const lastA = (await call2('GET', '/api/admin/telemetry/units', null, an)).b.find((x) => x.plate === 'ABC12D'), lastS = (await call2('GET', '/api/admin/telemetry/units', null, sv)).b.find((x) => x.plate === 'ABC12D');
+  assert.equal(lastA.soc, 78.5); assert.deepEqual(lastA.faults, ['P0A80']); assert.equal(lastA.lat, 4.66); assert.equal('lat' in lastS, false); // el taller no ve ubicación
+  assert.ok((await call2('GET', `/api/admin/telemetry/units/${lastA.unitId}/history`, null, G)).b.length >= 2);
+
+  // marketplace: búsqueda, pedido (a la API externa), estados del proveedor y recepción que suma stock
+  assert.equal((await call2('GET', '/api/admin/marketplace/search?q=pastillas', null, sv)).b[0].sku, 'RA-PAST-DEL-01');
+  const part = db.prepare("SELECT id FROM parts WHERE sku='RA-PAST-DEL-01'").get().id, center = db.prepare('SELECT id FROM service_centers LIMIT 1').get().id;
+  const o = (await call2('POST', '/api/admin/marketplace/orders', { partId: part, centerId: center, qty: 6 }, A)).b;
+  assert.equal(o.status, 'confirmada'); assert.equal(o.external_ref, 'EXT-' + o.id); assert.equal(mock.mkt.at(-1).auth, 'Bearer mk-secret'); assert.deepEqual(mock.mkt.at(-1).body.items, [{ sku: 'RA-PAST-DEL-01', qty: 6 }]);
+  assert.equal((await call2('POST', `/api/v1/marketplace/orders/${o.id}/status`, { status: 'recibida' }, T(km.key))).s, 400); // el proveedor no marca recibido
+  assert.equal((await call2('POST', `/api/v1/marketplace/orders/${o.id}/status`, { status: 'enviada', unitCost: 195000 }, T(km.key))).s, 200);
+  const stock = () => db.prepare('SELECT COALESCE(SUM(qty),0) q FROM part_stock WHERE part_id=? AND center_id=?').get(part, center).q, q0 = stock();
+  assert.equal((await call2('POST', `/api/admin/marketplace/orders/${o.id}/receive`, { qty: 7 }, sv)).s, 400);
+  assert.equal((await call2('POST', `/api/admin/marketplace/orders/${o.id}/receive`, { qty: 5 }, sv)).s, 200);
+  assert.equal(stock(), q0 + 5); assert.equal((await call2('POST', `/api/admin/marketplace/orders/${o.id}/receive`, {}, sv)).s, 409);
+  assert.equal((await call2('POST', `/api/v1/marketplace/orders/${o.id}/status`, { status: 'enviada' }, T(km.key))).s, 409);
+
+  // verificación de identidad/antecedentes: síncrona, pendiente + callback
+  const chk = db.prepare("SELECT c.id, c.application_id aid FROM checks c JOIN applications a ON a.id=c.application_id WHERE c.category='externa' AND a.status<>'borrador' LIMIT 1").get();
+  db.prepare("UPDATE checks SET status='pendiente' WHERE id=?").run(chk.id);
+  const runChecks = async () => (await call2('POST', `/api/admin/applications/${chk.aid}/checks/run`, null, A)).b;
+  mock.checkMode = 'con_hallazgos'; let out = await runChecks(); assert.ok(out.some((x) => x.status === 'con_hallazgos'));
+  assert.equal(mock.checks.at(-1).auth, 'Bearer ck-secret'); assert.ok(mock.checks.some((c) => c.body.checkId === chk.id && c.body.docNumber));
+  db.prepare("UPDATE checks SET status='pendiente', checked_by=NULL WHERE id=?").run(chk.id);
+  mock.checkMode = 'pendiente'; out = await runChecks(); assert.ok(out.some((x) => x.status === 'pendiente'));
+  assert.equal((await call2('POST', '/api/v1/checks/callback', { checkId: chk.id, status: 'sin_hallazgos', reportRef: 'CB-1' }, T(kt.key))).s, 403);
+  assert.equal((await call2('POST', '/api/v1/checks/callback', { checkId: chk.id, status: 'sin_hallazgos', reportRef: 'CB-1' }, T(kc.key))).s, 200);
+  assert.equal(db.prepare('SELECT status, report_ref, checked_by FROM checks WHERE id=?').get(chk.id).report_ref, 'CB-1');
+  assert.equal((await call2('POST', '/api/v1/checks/callback', { checkId: chk.id, status: 'con_hallazgos' }, T(kc.key))).s, 409); // ya resuelta
+
+  // estado y bitácora; revocar clave
+  const stt = (await call2('GET', '/api/admin/integrations/status', null, G)).b;
+  assert.equal(stt.find((x) => x.id === 'marketplace').configured, true); assert.equal(stt.find((x) => x.id === 'telemetry').configured, true); assert.ok(stt.find((x) => x.id === 'wompi').last);
+  assert.equal((await call2('GET', '/api/admin/integrations/status', null, sv)).s, 403);
+  assert.ok((await call2('GET', '/api/admin/integrations/events?provider=telemetry', null, G)).b.length >= 3);
+  assert.equal((await call2('DELETE', `/api/admin/integrations/keys/${kt.id}`, null, A)).s, 200);
+  assert.equal((await call2('POST', '/api/v1/telemetry', body, T(kt.key))).s, 401);
+});
