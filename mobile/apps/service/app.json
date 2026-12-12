@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "Rent-atoo Taller",
+    "slug": "rentatoo-service",
+    "version": "1.0.0",
+    "scheme": "rentatoo-service",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": { "bundleIdentifier": "co.rentatoo.service", "supportsTablet": true },
+    "android": { "package": "co.rentatoo.service", "permissions": ["CAMERA", "RECORD_AUDIO"] },
+    "plugins": [
+      "expo-router", "expo-secure-store",
+      ["expo-image-picker", { "cameraPermission": "Rent-atoo Taller usa la cámara para registrar la evidencia de inspección del vehículo.", "microphonePermission": "Se usa el micrófono al grabar el video de prueba del vehículo." }]
+    ],
+    "experiments": { "typedRoutes": false }
+  }
+}

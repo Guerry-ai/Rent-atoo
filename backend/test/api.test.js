@@ -54,7 +54,12 @@ const call = async (m, p, body, h = {}) => {
   const r = await fetch(base + p, { method: m, headers: { ...J, ...h }, body: body ? JSON.stringify(body) : undefined });
   return { s: r.status, b: await r.json().catch(() => null) };
 };
-const login = async (email, password = PW) => (await call('POST', '/api/auth/login', { email, password })).b?.token;
+const toks = new Map(); // el login tiene límite de intentos: se reutiliza la sesión mientras siga válida
+const login = async (email, password = PW) => {
+  const t = toks.get(email + password);
+  if (t && (await call('GET', '/api/auth/me', null, { authorization: 'Bearer ' + t })).s === 200) return t;
+  const n = (await call('POST', '/api/auth/login', { email, password })).b?.token; toks.set(email + password, n); return n;
+};
 const A = { authorization: 'Bearer ' + (await login('admin@ra.co')) };
 const upload = async (p, buf, fields, h = {}, name = 'x.png') => {
   const fd = new FormData(); for (const [k, v] of Object.entries(fields)) fd.append(k, v);
@@ -527,4 +532,67 @@ test('RAG: PDF multipart se extrae por páginas y se conserva el original cifrad
   assert.ok(hit); assert.equal(hit.page, 2);
   const d = (await call('GET', '/api/admin/kb/docs?type=poliza_garantia', null, A)).b[0];
   assert.ok(d.file_id); assert.equal(d.pages, 2);
+});
+
+test('contabilidad: asientos desde el estado de cuenta e inventario, periodos, reversos y reportes', async () => {
+  const { syncAccounting } = await import('../src/accounting.js');
+  createUser(db, { email: 'cont@ra.co', name: 'Contador', role: 'contador', password: PW });
+  const C = { authorization: 'Bearer ' + (await login('cont@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) };
+  assert.equal((await call('GET', '/api/admin/accounting/trial-balance', null, an)).s, 403);
+  assert.equal((await call('GET', '/api/admin/accounting/trial-balance', null, sv)).s, 403);
+  assert.equal((await call('GET', '/api/admin/applications', null, C)).s, 403); // el contador no ve solicitudes (datos personales)
+
+  // sincronización idempotente y partida doble
+  const s1 = (await call('POST', '/api/admin/accounting/sync', null, C)).b; assert.ok(s1.posted >= 0);
+  assert.equal((await call('POST', '/api/admin/accounting/sync', null, C)).b.posted, 0);
+  const tb = (await call('GET', '/api/admin/accounting/trial-balance', null, C)).b;
+  assert.equal(tb.totals.debit, tb.totals.credit); assert.ok(tb.totals.debit > 0);
+  const row = (c) => tb.rows.find((x) => x.code === c)?.closing ?? 0;
+
+  // la cartera contable del contrato coincide con el estado de cuenta
+  const st = (await call('GET', '/api/portal/statement', null, { 'x-portal': contract.portalToken })).b;
+  assert.equal(row('130505') + row('130510') + row('280505'), st.totals.dueToDate - st.totals.paid + (st.entries.filter((e) => e.type === 'ajuste').reduce((s, e) => s + e.debit - e.credit, 0)));
+  assert.equal(row('111005'), st.totals.paid);
+  const ag = (await call('GET', '/api/admin/accounting/aging', null, C)).b;
+  assert.equal(ag.rows.find((x) => x.contractId === contract.contractId)?.total ?? 0, st.totals.overdue);
+
+  // inventario: el saldo contable coincide con las existencias valoradas
+  const rc = (await call('GET', '/api/admin/accounting/reconciliation', null, C)).b;
+  assert.equal(rc.inventario.diferencia, 0); assert.ok(rc.inventario.saldoContable > 0);
+  assert.equal(rc.recaudo.diferencia, 0);
+  const ldg = (await call('GET', '/api/admin/accounting/ledger/143505', null, C)).b;
+  assert.equal(ldg.closing, rc.inventario.saldoContable); assert.ok(ldg.rows.some((x) => /consumo_garantia/.test(x.description)));
+  assert.ok((await call('GET', '/api/admin/accounting/income', null, C)).b.some((x) => x.code === '413595' && x.amount > 0));
+
+  // asientos manuales: deben cuadrar; reverso único; no se borran
+  const E = (lines, extra = {}) => call('POST', '/api/admin/accounting/entries', { date: '2026-12-10', description: 'Ajuste manual de prueba', lines, ...extra }, C);
+  assert.equal((await E([{ account: '111005', debit: 100 }, { account: '413595', credit: 90 }])).s, 400);
+  assert.equal((await E([{ account: '999999', debit: 100 }, { account: '413595', credit: 100 }])).s, 400);
+  assert.equal((await E([{ account: '111005', debit: 100, credit: 5 }, { account: '413595', credit: 95 }])).s, 400);
+  const m = await E([{ account: '111005', debit: 100 }, { account: '413595', credit: 100 }], { description: '=HYPERLINK("http://x","clic")' });
+  assert.equal(m.s, 201);
+  const rv = await call('POST', `/api/admin/accounting/entries/${m.b.id}/reverse`, {}, C); assert.equal(rv.s, 201);
+  assert.equal((await call('POST', `/api/admin/accounting/entries/${m.b.id}/reverse`, {}, C)).s, 409);
+  assert.equal((await call('POST', `/api/admin/accounting/entries/${rv.b.id}/reverse`, {}, C)).s, 409);
+  const csv = await (await fetch(base + '/api/admin/accounting/export/journal.csv', { headers: C })).text();
+  assert.ok(csv.startsWith('asiento,fecha')); assert.ok(csv.includes("'=HYPERLINK")); assert.ok(!/,=HYPERLINK/.test(csv));
+  const raw = Buffer.from(await (await fetch(base + '/api/admin/accounting/export/journal.csv', { headers: C })).arrayBuffer()); assert.deepEqual([...raw.subarray(0, 3)], [0xef, 0xbb, 0xbf]); // BOM para Excel
+
+  // cierre de periodo: bloquea asientos y hechos posteriores hasta que un admin reabra con motivo
+  assert.equal((await call('POST', '/api/admin/accounting/periods/2026-12/close', null, C)).s, 200);
+  assert.equal((await E([{ account: '111005', debit: 1 }, { account: '413595', credit: 1 }])).s, 409);
+  db.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept) VALUES (?,'pago',?,?,'Pago tardío de prueba')").run(contract.contractId, new Date().toISOString().slice(0, 10), 1000);
+  const blocked = (await call('POST', '/api/admin/accounting/sync', null, C)).b; assert.equal(blocked.blocked, 1); assert.equal(blocked.posted, 0);
+  assert.equal((await call('POST', '/api/admin/accounting/periods/2026-12/reopen', { reason: 'corrección' }, C)).s, 403);
+  assert.equal((await call('POST', '/api/admin/accounting/periods/2026-12/reopen', { reason: 'x' }, A)).s, 400);
+  assert.equal((await call('POST', '/api/admin/accounting/periods/2026-12/reopen', { reason: 'registrar pago tardío' }, A)).s, 200);
+  assert.equal((await call('POST', '/api/admin/accounting/sync', null, C)).b.posted, 1);
+
+  // IVA configurable y anticipos (base aislada)
+  const d2 = openDb(':memory:'); d2.exec('PRAGMA foreign_keys=OFF');
+  d2.prepare("INSERT INTO ledger (contract_id,type,entry_date,amount,concept) VALUES (1,'pago','2026-01-02',300000,'anticipo'),(1,'cargo','2026-01-05',119000,'renta')").run();
+  syncAccounting(d2, { vatRate: 0.19, today: '2026-02-01' });
+  const bal = (c) => d2.prepare('SELECT COALESCE(SUM(debit-credit),0) b FROM acc_lines WHERE account=?').get(c).b;
+  assert.equal(bal('413595'), -100000); assert.equal(bal('240805'), -19000);
+  assert.equal(bal('280505'), -(300000 - 119000)); assert.equal(bal('130505'), 0); assert.equal(bal('111005'), 300000);
 });

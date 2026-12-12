@@ -1,3 +1,4 @@
+import { seedChart } from './accounting.js';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,7 +27,7 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
 
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('admin','analista','servicio','inspector')), pass_hash TEXT NOT NULL,
+      role TEXT NOT NULL, pass_hash TEXT NOT NULL,
       active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')));
     CREATE TABLE IF NOT EXISTS sessions (
@@ -115,6 +116,25 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
       id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id INTEGER NOT NULL REFERENCES kb_docs(id), idx INTEGER NOT NULL, page INTEGER, heading TEXT, text TEXT NOT NULL);
     CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(title, heading, text, tokenize='unicode61 remove_diacritics 2');
 
+    -- Contabilidad por partida doble (importes en COP enteros)
+    CREATE TABLE IF NOT EXISTS acc_accounts (
+      code TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('activo','pasivo','patrimonio','ingreso','gasto','costo')),
+      nature TEXT NOT NULL CHECK (nature IN ('D','C')), active INTEGER NOT NULL DEFAULT 1, note TEXT);
+    CREATE TABLE IF NOT EXISTS acc_journal (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, entry_date TEXT NOT NULL, period TEXT NOT NULL, description TEXT NOT NULL,
+      source TEXT NOT NULL, source_ref TEXT, reversed_of INTEGER REFERENCES acc_journal(id), created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+    CREATE UNIQUE INDEX IF NOT EXISTS acc_journal_src ON acc_journal(source, source_ref) WHERE source_ref IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS acc_journal_rev ON acc_journal(reversed_of) WHERE reversed_of IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS acc_journal_period ON acc_journal(period);
+    CREATE TABLE IF NOT EXISTS acc_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, journal_id INTEGER NOT NULL REFERENCES acc_journal(id), account TEXT NOT NULL REFERENCES acc_accounts(code),
+      debit INTEGER NOT NULL DEFAULT 0 CHECK (debit >= 0), credit INTEGER NOT NULL DEFAULT 0 CHECK (credit >= 0), contract_id INTEGER, memo TEXT,
+      CHECK ((debit = 0) <> (credit = 0)));
+    CREATE INDEX IF NOT EXISTS acc_lines_acc ON acc_lines(account, journal_id);
+    CREATE INDEX IF NOT EXISTS acc_lines_contract ON acc_lines(contract_id, account);
+    CREATE TABLE IF NOT EXISTS acc_periods (
+      period TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'cerrado', changed_by TEXT, changed_at TEXT NOT NULL DEFAULT (datetime('now')));
+
     CREATE TABLE IF NOT EXISTS appointments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id),
       center_id INTEGER NOT NULL REFERENCES service_centers(id), scheduled_at TEXT NOT NULL, type TEXT NOT NULL,
@@ -152,6 +172,18 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'signed_at', 'TEXT');
   addCol('files', 'enc', 'INTEGER NOT NULL DEFAULT 0');
   addCol('ledger', 'category', "TEXT NOT NULL DEFAULT 'renta'");
+  addCol('part_movements', 'unit_cost', 'INTEGER');
+  // Migración: se retiró el CHECK de roles de users (los roles se validan en la aplicación) para poder añadir 'contador'.
+  if (/CHECK\s*\(role IN/.test(db.prepare("SELECT sql FROM sqlite_master WHERE name='users'").get().sql)) {
+    const cols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name).join(',');
+    db.exec('PRAGMA foreign_keys=OFF; BEGIN');
+    try {
+      db.exec(`CREATE TABLE users_new (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, pass_hash TEXT NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0, locked_until TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), center_id INTEGER);
+        INSERT INTO users_new (${cols}) SELECT ${cols} FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT;`);
+    } catch (e) { db.exec('ROLLBACK'); throw e; } finally { db.exec('PRAGMA foreign_keys=ON'); }
+  }
+  seedChart(db);
   seed(db);
   return db;
 }

@@ -15,6 +15,8 @@ import { runRetention } from './retention.js';
 import { makeDocusign } from './docusign.js';
 import { partsRoutes } from './routes/parts.js';
 import { kbRoutes } from './routes/kb.js';
+import { syncAccounting } from './accounting.js';
+import { accountingRoutes } from './routes/accounting.js';
 import { makeLlm } from './llm.js';
 import { docusignWebhook } from './signing.js';
 import { buildContractPdf } from './contract-pdf.js';
@@ -33,6 +35,7 @@ export function loadConfig(o = {}) {
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]',
       repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' },
+    accounting: { vatRate: Number(e.ACCOUNTING_VAT_RATE) || 0, ...o.accounting },
     llm: { apiKey: e.LLM_API_KEY, model: e.LLM_MODEL || 'claude-sonnet-5-5', baseUrl: e.LLM_BASE_URL, ...o.llm }, ...o, wompi,
     docusign: { integrationKey: e.DOCUSIGN_INTEGRATION_KEY, userId: e.DOCUSIGN_USER_ID, accountId: e.DOCUSIGN_ACCOUNT_ID, hmacKey: e.DOCUSIGN_CONNECT_HMAC_KEY,
       privateKey: e.DOCUSIGN_PRIVATE_KEY ? e.DOCUSIGN_PRIVATE_KEY.replace(/\\n/g, '\n') : undefined,
@@ -67,6 +70,7 @@ export function createApp(db, opts = {}) {
     db.prepare('DELETE FROM files WHERE id=?').run(id);
     fs.rmSync(path.join(cfg.uploadDir, f.path), { force: true });
   };
+  app.locals.runAccounting = () => syncAccounting(db, { vatRate: cfg.accounting.vatRate });
   app.locals.runRetention = () => runRetention(db, cfg, removeFile);
   const ds = makeDocusign(cfg.docusign);
   const ctx = { db, cfg, ds, llm: makeLlm(cfg.llm), uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
@@ -116,6 +120,7 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', fleetRoutes(ctx));
   app.use('/api/admin', partsRoutes(ctx));
   app.use('/api/admin', kbRoutes(ctx));
+  app.use('/api/admin', accountingRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

@@ -24,7 +24,8 @@ export function moveStock(db, partId, centerId, delta, reason, userEmail, { ref 
   const cur = db.prepare('SELECT qty FROM part_stock WHERE part_id=? AND center_id=?').get(partId, centerId).qty;
   if (cur + delta < 0) throw bad(`Stock insuficiente (disponible: ${cur})`, 409);
   db.prepare('UPDATE part_stock SET qty=qty+? WHERE part_id=? AND center_id=?').run(delta, partId, centerId);
-  db.prepare('INSERT INTO part_movements (part_id,center_id,delta,reason,ref,note,user_email) VALUES (?,?,?,?,?,?,?)').run(partId, centerId, delta, reason, ref, note, userEmail);
+  const uc = db.prepare('SELECT unit_cost FROM parts WHERE id=?').get(partId)?.unit_cost ?? null;
+  db.prepare('INSERT INTO part_movements (part_id,center_id,delta,reason,ref,note,user_email,unit_cost) VALUES (?,?,?,?,?,?,?,?)').run(partId, centerId, delta, reason, ref, note, userEmail, uc);
 }
 
 export function partsRoutes({ db }) {

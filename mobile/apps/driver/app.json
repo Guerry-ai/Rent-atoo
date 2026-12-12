@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Rent-atoo Conductor",
+    "slug": "rentatoo-driver",
+    "version": "1.0.0",
+    "scheme": "rentatoo-driver",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "ios": { "bundleIdentifier": "co.rentatoo.driver", "supportsTablet": false },
+    "android": { "package": "co.rentatoo.driver" },
+    "plugins": ["expo-router", "expo-secure-store"],
+    "experiments": { "typedRoutes": false }
+  }
+}

@@ -1,6 +1,6 @@
 import { $, esc, money, api } from './common.js';
 const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
-const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], cont: ['admin', 'contador'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia frente', licencia_reverso: 'Licencia reverso', otro: 'Documento adicional', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
@@ -13,7 +13,7 @@ $('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/aut
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, rep, kb, insp, users, audit })[b.dataset.t]();
+  ({ sol, flota, serv, rep, kb, insp, cont, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -150,6 +150,34 @@ async function kb() {
   $('#ksync').onclick = async () => { try { const r = await A('/kb/sync-acts', { method: 'POST' }); $('#kmsg').textContent = `Actas indexadas: ${r.indexed}`; kb(); } catch (e) { $('#kmsg').textContent = e.message; } };
 }
 
+async function cont() {
+  const v = $('#cv')?.value || 'tb', today = new Date().toISOString().slice(0, 10), from = $('#cf')?.value || today.slice(0, 8) + '01', to = $('#ct')?.value || today;
+  const q = `from=${from}&to=${to}`, N = (n) => money(n || 0);
+  let body = '';
+  if (v === 'tb') { const t = await A(`/accounting/trial-balance?${q}`); body = `<table><thead><tr><th>Cuenta</th><th>Saldo inicial</th><th>Débito</th><th>Crédito</th><th>Saldo final</th></tr></thead><tbody>${t.rows.map((x) => `<tr><td>${x.code} · ${esc(x.name)}</td><td>${N(x.opening)}</td><td>${N(x.debit)}</td><td>${N(x.credit)}</td><td><b>${N(x.closing)}</b></td></tr>`).join('')}<tr><td><b>Totales</b></td><td>${N(t.totals.opening)}</td><td><b>${N(t.totals.debit)}</b></td><td><b>${N(t.totals.credit)}</b></td><td>${N(t.totals.closing)}</td></tr></tbody></table>`; }
+  if (v === 'jr') { const j = await A(`/accounting/journal?${q}&limit=200`); body = j.map((x) => `<div class="card" style="margin-bottom:8px"><b>#${x.id} · ${x.entry_date}</b> <span class="small">${esc(x.source)} · ${esc(x.description)}</span>${x.source !== 'reverso' && x.source !== 'ledger' && x.source !== 'inventario' ? ` <button class="ghost" data-rv="${x.id}">Reversar</button>` : ''}${x.lines.map((l) => `<div class="row small"><span>${l.account} ${esc(l.account_name)}</span><b>${l.debit ? N(l.debit) : ''}${l.credit ? ' → ' + N(l.credit) : ''}</b></div>`).join('')}</div>`).join('') || '<p class="small">Sin asientos.</p>'; }
+  if (v === 'ag') { const a = await A('/accounting/aging'); body = `<table><thead><tr><th>Contrato</th><th>Conductor</th><th>Placa</th><th>Al día</th><th>1–30</th><th>31–60</th><th>61–90</th><th>&gt;90</th><th>Total</th></tr></thead><tbody>${a.rows.map((x) => `<tr><td>${x.contractId}</td><td>${esc(x.holder)}</td><td>${esc(x.plate)}</td><td>${N(x.al_dia)}</td><td>${N(x.d1_30)}</td><td>${N(x.d31_60)}</td><td>${N(x.d61_90)}</td><td>${N(x.d90_mas)}</td><td><b>${N(x.total)}</b></td></tr>`).join('')}<tr><td colspan="3"><b>Total cartera vencida</b></td><td>${N(a.totals.al_dia)}</td><td>${N(a.totals.d1_30)}</td><td>${N(a.totals.d31_60)}</td><td>${N(a.totals.d61_90)}</td><td>${N(a.totals.d90_mas)}</td><td><b>${N(a.totals.total)}</b></td></tr></tbody></table>`; }
+  if (v === 'rc') { const r = await A('/accounting/reconciliation'); body = `<div class="card"><h4>Recaudo</h4><div class="row"><span>Pagos aprobados</span><b>${N(r.recaudo.pagosAprobados)}</b></div><div class="row"><span>Banco contable (111005)</span><b>${N(r.recaudo.bancoContable)}</b></div><div class="row"><span>Diferencia</span><b class="${r.recaudo.diferencia ? 'neg' : ''}">${N(r.recaudo.diferencia)}</b></div>
+    <h4>Inventario de repuestos</h4><div class="row"><span>Existencias valoradas</span><b>${N(r.inventario.existenciasValoradas)}</b></div><div class="row"><span>Saldo contable (143505)</span><b>${N(r.inventario.saldoContable)}</b></div><div class="row"><span>Diferencia</span><b class="${r.inventario.diferencia ? 'neg' : ''}">${N(r.inventario.diferencia)}</b></div><p class="small">${esc(r.inventario.nota)}</p></div>`; }
+  if (v === 'pd') { const [p, ac] = await Promise.all([A('/accounting/periods'), A('/accounting/accounts')]); body = `<div class="two"><div class="card"><h4>Periodos</h4>${p.map((x) => `<div class="row"><span>${x.period}</span><b>${x.status}</b></div>`).join('') || '<p class="small">Todos abiertos.</p>'}<input id="pp" placeholder="AAAA-MM" value="${today.slice(0, 7)}"> <button id="pc">Cerrar periodo</button> <button class="ghost" id="po">Reabrir (admin)</button><div class="msg err" id="pm"></div></div>
+    <div class="card"><h4>Asiento manual</h4><input id="ed" type="date" value="${today}"><input id="es" placeholder="Descripción"><label>Líneas (una por línea: «cuenta|débito|crédito»)</label><textarea id="el" rows="4" placeholder="111005|100000|&#10;413595||100000"></textarea><button id="ea">Registrar</button><div class="msg err" id="em"></div>
+    <p class="small">Plan de cuentas referencial (validar con el contador): ${ac.map((x) => x.code).join(', ')}</p></div></div>`; }
+  $('#t-cont').innerHTML = `<div style="padding:0 5vw"><h3>Contabilidad</h3><p class="small">Asientos generados automáticamente desde el estado de cuenta, los pagos y el inventario. Plan de cuentas, IVA y tratamiento de la opción de compra: referenciales hasta validación del contador.</p>
+    <select id="cv"><option value="tb">Balance de prueba</option><option value="jr">Libro diario</option><option value="ag">Cartera por edad</option><option value="rc">Conciliaciones</option><option value="pd">Periodos y asientos</option></select>
+    <input id="cf" type="date" value="${from}"><input id="ct" type="date" value="${to}"> <button id="cg">Ver</button> <button class="ghost" id="cx">Exportar libro diario (CSV)</button> <button class="ghost" id="cs">Contabilizar pendientes</button> <span class="small" id="cmsg"></span>
+    <div id="cb" style="margin-top:12px">${body}</div></div>`;
+  $('#cv').value = v; $('#cg').onclick = cont;
+  $('#cs').onclick = async () => { const r = await A('/accounting/sync', { method: 'POST' }); $('#cmsg').textContent = `Asientos nuevos: ${r.posted} · bloqueados por periodo cerrado: ${r.blocked}`; };
+  $('#cx').onclick = async () => { const r = await fetch(`/api/admin/accounting/export/journal.csv?${q}`, { headers: H() }); const u = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = u; a.download = 'libro-diario.csv'; a.click(); URL.revokeObjectURL(u); };
+  document.querySelectorAll('[data-rv]').forEach((b) => b.onclick = async () => { if (!confirm('¿Reversar este asiento?')) return; try { await A(`/accounting/entries/${b.dataset.rv}/reverse`, { method: 'POST', body: {} }); cont(); } catch (e) { $('#cmsg').textContent = e.message; } });
+  if (v === 'pd') {
+    $('#pc').onclick = async () => { try { await A(`/accounting/periods/${$('#pp').value}/close`, { method: 'POST' }); cont(); } catch (e) { $('#pm').textContent = e.message; } };
+    $('#po').onclick = async () => { const reason = prompt('Motivo de la reapertura:'); if (!reason) return; try { await A(`/accounting/periods/${$('#pp').value}/reopen`, { method: 'POST', body: { reason } }); cont(); } catch (e) { $('#pm').textContent = e.message; } };
+    $('#ea').onclick = async () => { try { const lines = $('#el').value.split('\n').map((l) => l.split('|').map((x) => x.trim())).filter((x) => x.length === 3).map(([account, debit, credit]) => ({ account, debit: Number(debit) || 0, credit: Number(credit) || 0 }));
+      await A('/accounting/entries', { method: 'POST', body: { date: $('#ed').value, description: $('#es').value, lines } }); $('#em').textContent = 'Asiento registrado'; } catch (e) { $('#em').textContent = e.message; } };
+  }
+}
+
 async function insp() {
   const u = await A('/units');
   $('#t-insp').innerHTML = `<div style="padding:0 5vw"><label>Unidad</label><select id="iu"><option value="">Selecciona…</option>${u.map((x) => `<option value="${x.id}">${esc(x.plate)} · ${esc(x.model)}</option>`).join('')}</select></div><div id="ig" style="padding:5vw"></div>`;
@@ -165,7 +193,7 @@ async function users() {
   const [u, cts] = await Promise.all([A('/users'), A('/service-centers')]);
   $('#t-users').innerHTML = `<div class="two"><div class="card"><h3>Usuarios</h3><table><thead><tr><th>Correo</th><th>Rol</th><th>Centro</th><th>Estado</th><th></th></tr></thead><tbody>${u.map((x) => `<tr><td>${esc(x.email)}<br><span class="small">${esc(x.name)}</span></td><td>${esc(x.role)}</td><td class="small">${esc(x.center || '—')}</td><td>${x.active ? pill('sin_hallazgos').replace('sin_hallazgos', 'activo') : pill('error').replace('error', 'inactivo')}</td>
   <td><button class="ghost" data-tg="${x.id}" data-a="${x.active}">${x.active ? 'Desactivar' : 'Activar'}</button> <button class="ghost" data-pw="${x.id}">Nueva clave</button></td></tr>`).join('')}</tbody></table><div class="msg err" id="um"></div></div>
-  <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>admin</option></select>
+  <div class="card"><h3>Nuevo usuario</h3><label>Correo</label><input id="ne"><label>Nombre</label><input id="nn"><label>Rol</label><select id="nr"><option>analista</option><option>servicio</option><option>inspector</option><option>contador</option><option>admin</option></select>
   <label>Centro de servicio (solo rol servicio; opcional)</label><select id="nc"><option value="">Todos</option>${cts.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
   <label>Contraseña (≥12, letras y números)</label><input id="np" type="password"><br><br><button id="nu">Crear</button></div></div>`;
   $('#nu').onclick = async () => { try { await A('/users', { method: 'POST', body: { email: $('#ne').value, name: $('#nn').value, role: $('#nr').value, centerId: $('#nc').value ? Number($('#nc').value) : null, password: $('#np').value } }); users(); } catch (e) { $('#um').textContent = e.message; } };

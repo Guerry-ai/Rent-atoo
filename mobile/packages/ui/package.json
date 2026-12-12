@@ -1,0 +1,10 @@
+{
+  "name": "@rentatoo/ui",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "scripts": { "typecheck": "tsc --noEmit" },
+  "peerDependencies": { "react": "*", "react-native": "*" },
+  "devDependencies": { "typescript": "^5.9.0", "@types/react": "^19.0.0" }
+}

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { bad, wrap, sha256, newToken, hashPassword, verifyPassword, limiter } from '../lib.js';
 
-export const ROLES = ['admin', 'analista', 'servicio', 'inspector'];
+export const ROLES = ['admin', 'analista', 'servicio', 'inspector', 'contador'];
 const SESSION_HOURS = 12, MAX_FAILS = 5, LOCK_MIN = 15;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 

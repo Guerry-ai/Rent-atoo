@@ -10,4 +10,5 @@ if (!db.prepare('SELECT COUNT(*) c FROM users').get().c) {
 }
 const app = createApp(db);
 app.listen(port, () => console.log(`Rent-atoo en http://localhost:${port}`));
+setInterval(() => { try { console.log('Contabilidad:', app.locals.runAccounting()); } catch (e) { console.error(e); } }, 6 * 3600e3).unref();
 setInterval(() => { try { console.log('Retención:', app.locals.runRetention()); } catch (e) { console.error(e); } }, 24 * 3600e3).unref();
