@@ -19,6 +19,7 @@ import { syncAccounting } from './accounting.js';
 import { accountingRoutes } from './routes/accounting.js';
 import { reconciliationRoutes } from './routes/reconciliation.js';
 import { managementRoutes } from './routes/management.js';
+import { predictiveRoutes } from './routes/predictive.js';
 import { publicApi, integrationAdminRoutes } from './routes/integrations.js';
 import { makeWompiClient, makeChecksProvider, makeMarketplace } from './integrations.js';
 import { makeLlm } from './llm.js';
@@ -133,6 +134,7 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', reconciliationRoutes(ctx));
   app.use('/api/admin', managementRoutes(ctx));
   app.use('/api/admin', integrationAdminRoutes(ctx));
+  app.use('/api/admin', predictiveRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

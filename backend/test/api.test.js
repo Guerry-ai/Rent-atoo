@@ -162,7 +162,7 @@ test('onboarding completo: validaciones, archivos y envío', async () => {
 test('revisión admin: verificaciones bloquean la aprobación', async () => {
   assert.equal((await call('GET', '/api/admin/applications')).s, 401);
   const d = (await call('GET', `/api/admin/applications/${appId}`, null, A)).b;
-  assert.equal(d.consents.length, 8); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
+  assert.equal(d.consents.length, 9); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
   assert.deepEqual(d.files.filter((f) => f.kind.startsWith('docusign_')).map((f) => f.kind).sort(), ['docusign_certificado', 'docusign_firmado']);
   assert.equal(d.signature.status, 'completado');
   assert.ok(d.files.every((f) => f.url.startsWith('/api/files/')));
@@ -368,7 +368,7 @@ test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', 
   dsState.status = 'completed';
   assert.equal((await hook(good)).status, 200);
   assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'enviada');
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 8);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 9);
 });
 
 test('inventario de repuestos: catálogo, stock, consumo en acta y vista del conductor', async () => {
@@ -791,4 +791,67 @@ test('telemetría antirrobo: sin autorización firmada no se almacena la ubicaci
   db.exec('PRAGMA foreign_keys=ON');
   await call2('GET', '/api/admin/telemetry/units', null, G);
   assert.ok(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='telemetria_ubicacion'").get().n >= 1);
+});
+
+test('analítica predictiva: indicador de conducción, mantenimiento por km y pedidos justo a tiempo por VIN', async () => {
+  const G = { authorization: 'Bearer ' + (await login('ger@ra.co')) }, sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) };
+  const kt = (await call2('POST', '/api/admin/integrations/keys', { name: 'GW3', scopes: ['telemetry'] }, A)).b, T = { authorization: 'Bearer ' + kt.key };
+  // escenario aislado: solicitud, unidad y contrato propios; el domicilio se toma de la solicitud
+  const data = JSON.stringify({ personal: { fullName: 'Luis Gómez' }, domicilio: { address: 'Cra 9 # 80-15', neighborhood: 'Chicó', city: 'Bogotá' } });
+  const aid = Number(db.prepare("INSERT INTO applications (token_hash,vehicle_id,price,annual_rate,down_payment,weeks,weekly_payment,status,full_name,doc_number,email,phone,data) VALUES ('x',1,79900000,0.22,0,96,780000,'contrato','Luis Gómez','999','l@x.co','3001112233',?)").run(data).lastInsertRowid);
+  const uid = Number(db.prepare("INSERT INTO units (vehicle_id,vin,plate,year,odometer) VALUES (1,'9BWZZZ377VT004251','PRD11E',2025,0)").run().lastInsertRowid);
+  const portalTok = crypto.randomBytes(24).toString('hex');
+  const cid = Number(db.prepare("INSERT INTO contracts (application_id,unit_id,token_hash,price,down_payment,weeks,weekly_payment,annual_rate,discount_pct,purchase_ea,start_date) VALUES (?,?,?,79900000,0,96,780000,0.22,0.3,0.22,?)").run(aid, uid, crypto.createHash('sha256').update(portalTok).digest('hex'), new Date(Date.now() - 100 * 864e5).toISOString().slice(0, 10)).lastInsertRowid);
+  const PT = { 'x-portal': `${cid}.${portalTok}` };
+  // sin autorización de analítica: no hay indicador ni pedidos
+  assert.equal((await call2('GET', '/api/portal/driving', null, PT)).b.authorized, false);
+  assert.equal((await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: 1, qty: 1, mode: 'domicilio' }, sv)).s, 409);
+  db.prepare("INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name) VALUES (?,'analitica_conduccion','v','x','Luis Gómez')").run(aid);
+
+  // telemetría con eventos de conducción (validación de eventos y 3.000 km en 15 días)
+  const d = (n) => new Date(Date.now() - n * 864e5).toISOString();
+  assert.equal((await call2('POST', '/api/v1/telemetry', { vin: '9BWZZZ377VT004251', readings: [{ ts: d(1), events: ['volar'] }] }, T)).b.rejected.length, 1);
+  const read = [{ ts: d(16), odometer: 1000 }, { ts: d(8), odometer: 2000, events: Array(6).fill('frenada_brusca') }, { ts: d(1), odometer: 4000, speed: 90, events: [...Array(4).fill('aceleracion_brusca'), 'exceso_velocidad'] }];
+  assert.equal((await call2('POST', '/api/v1/telemetry', { vin: '9BWZZZ377VT004251', readings: read }, T)).b.accepted, 3);
+  const dr = (await call2('GET', '/api/portal/driving', null, PT)).b;
+  assert.equal(dr.authorized, true); assert.equal(dr.driving.km, 3000); assert.equal(dr.driving.events.frenada_brusca, 6);
+  assert.equal(dr.driving.score, Math.round(100 - (3 * 0.2 + 3 * 0.13 + 5 * 0.03))); assert.ok(dr.driving.level);
+  assert.ok(dr.kmPerDay >= 150 && dr.kmPerDay <= 250); assert.equal(dr.confidence, 'media');
+  assert.ok(dr.nextServices.length > 0);
+  // poca actividad → sin indicador
+  const { drivingScore } = await import('../src/predictive.js'); const none = drivingScore(db, -1); assert.equal(none.score, null); assert.match(none.reason, /insuficientes/);
+
+  // gestión ve el indicador; el taller no (dato de comportamiento) pero sí los mantenimientos
+  const fl = (await call2('GET', '/api/admin/predictive/fleet', null, G)).b.find((x) => x.contractId === cid); assert.equal(fl.driving.score, dr.driving.score); assert.equal(fl.authorized, true);
+  const fs = (await call2('GET', '/api/admin/predictive/fleet', null, sv)).b.find((x) => x.contractId === cid); assert.equal(fs.driving, undefined); assert.equal(fs.holder, undefined); assert.ok(fs.nextServices.length);
+
+  // pronóstico: el vencimiento por km (≈15.000 / desgaste) se anticipa con el ritmo de uso; faltantes por repuesto
+  const fc = (await call2('GET', '/api/admin/predictive/forecast?horizon=180&mode=taller_aliado', null, G)).b, mine = fc.items.filter((x) => x.contractId === cid);
+  assert.ok(mine.length > 0); assert.ok(mine.every((x) => x.vin === '9BWZZZ377VT004251' && x.delivery.mode === 'taller_aliado'));
+  const it = mine.find((x) => x.shortfall > 0) || mine[0]; assert.ok(it.orderBy < it.dueDate); assert.ok(it.leadDays >= 1);
+  assert.ok(db.prepare('SELECT 1 FROM part_vehicles WHERE part_id=? AND vehicle_id=1').get(it.partId));
+
+  // pedido por VIN a domicilio: llega al marketplace con dirección del domicilio y contacto
+  const before = mock.mkt.length;
+  const o1 = await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: it.qty, mode: 'domicilio', neededBy: it.dueDate, forecastKey: it.key }, sv);
+  assert.equal(o1.s, 201); assert.equal(o1.b.status, 'confirmada'); assert.equal(mock.mkt.length, before + 1);
+  const sent = mock.mkt.at(-1).body; assert.equal(sent.vin, '9BWZZZ377VT004251'); assert.equal(sent.shipTo.mode, 'domicilio'); assert.match(sent.shipTo.address, /Cra 9 # 80-15/); assert.equal(sent.shipTo.contact.phone, '3001112233');
+  assert.equal((await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: 1, mode: 'domicilio', forecastKey: it.key }, sv)).s, 409); // el pronóstico ya está cubierto
+  assert.equal((await call2('POST', '/api/admin/predictive/orders', { contractId: cid, partId: it.partId, qty: 1, mode: 'otro' }, sv)).s, 400);
+  const inc = (await call2('GET', '/api/portal/driving', null, PT)).b.partsOnTheWay; assert.equal(inc.length, 1); assert.equal(inc[0].deliveryMode, 'domicilio');
+  // el proveedor informa la fecha estimada y el conductor confirma la recepción; no entra al stock del centro
+  assert.equal((await call2('POST', `/api/v1/marketplace/orders/${o1.b.id}/status`, { status: 'enviada', eta: '2099-01-02' }, { authorization: 'Bearer ' + (await call2('POST', '/api/admin/integrations/keys', { name: 'MK3', scopes: ['marketplace'] }, A)).b.key })).s, 200);
+  assert.equal((await call2('GET', '/api/portal/driving', null, PT)).b.partsOnTheWay[0].eta, '2099-01-02');
+  const stockBefore = db.prepare('SELECT COALESCE(SUM(qty),0) q FROM part_stock WHERE part_id=?').get(it.partId).q;
+  assert.equal((await call2('POST', `/api/portal/parts-orders/${o1.b.id}/received`, null, PT)).s, 200);
+  assert.equal((await call2('POST', `/api/portal/parts-orders/${o1.b.id}/received`, null, PT)).s, 409);
+  assert.equal(db.prepare('SELECT COALESCE(SUM(qty),0) q FROM part_stock WHERE part_id=?').get(it.partId).q, stockBefore);
+
+  // reposición automática: simulación y creación de lo que falta, sin duplicar
+  const dry = (await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30, dryRun: true }, G)).b; assert.equal(dry.dryRun, true);
+  assert.equal((await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180 }, sv)).s, 403);
+  const au = (await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30 }, G)).b; assert.equal(au.failed.length, 0); assert.equal(au.created.length, dry.count);
+  assert.ok(au.created.every((x) => x.vin));
+  assert.equal((await call2('POST', '/api/admin/predictive/auto-orders', { horizon: 180, marginDays: 30, dryRun: true }, G)).b.count, 0);
+  assert.ok(db.prepare("SELECT COUNT(*) n FROM audit WHERE action='pedidos_predictivos_auto'").get().n >= 1);
 });

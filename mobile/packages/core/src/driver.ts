@@ -1,5 +1,5 @@
 import { Http, type HttpOptions } from './http.ts';
-import type { PaymentHistory, PaymentRefresh, Act, Appointment, ContractInfo, DriverPart, KbAnswer, Maintenance, PayResult, Statement } from './types.ts';
+import type { DrivingInsights, PaymentHistory, PaymentRefresh, Act, Appointment, ContractInfo, DriverPart, KbAnswer, Maintenance, PayResult, Statement } from './types.ts';
 
 /** Cliente de la app del conductor. La credencial es el código de acceso del portal: `<contratoId>.<token>`. */
 export function createDriverApi(o: Omit<HttpOptions, 'auth'> & { code: () => Promise<string | null> | string | null }) {
@@ -12,6 +12,9 @@ export function createDriverApi(o: Omit<HttpOptions, 'auth'> & { code: () => Pro
     payments: () => h.get<PaymentHistory>('/api/portal/payments'),
     /** Consulta a Wompi el estado de un pago pendiente y lo acredita si fue aprobado. */
     refreshPayment: (reference: string) => h.post<PaymentRefresh>(`/api/portal/payments/${encodeURIComponent(reference)}/refresh`),
+    /** Indicador de conducción, próximos servicios previstos y repuestos en camino (requiere la autorización firmada). */
+    driving: () => h.get<DrivingInsights>('/api/portal/driving'),
+    confirmPartReceived: (orderId: number) => h.post<{ ok: boolean }>(`/api/portal/parts-orders/${orderId}/received`),
     contract: () => h.get<ContractInfo>('/api/portal/contract'),
     startContractSigning: () => h.post<{ signingUrl: string; envelopeId: string }>('/api/portal/contract/signature'),
     finishContractSigning: () => h.post<{ status: string }>('/api/portal/contract/finalize'),

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { bad, wrap, limiter } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { moveStock } from './parts.js';
+import { DRIVING_EVENTS } from '../predictive.js';
 import { SCOPES, createApiKey, apiKeyAuth, integrationStatus, logEvent } from '../integrations.js';
 
 const isIso = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
@@ -38,7 +39,7 @@ export function publicApi({ db }) {
     // La ubicación solo se almacena con autorización firmada de telemetría antirrobo del conductor (unidades sin contrato: bien de la empresa).
     const ctr = db.prepare("SELECT c.application_id FROM contracts c WHERE c.unit_id=? AND c.status IN ('activo','en_mora','opcion_compra') ORDER BY c.id DESC").get(u.id);
     const locOk = !ctr || !!db.prepare("SELECT 1 FROM consents WHERE application_id=? AND consent_id='telemetria_antirrobo'").get(ctr.application_id);
-    const ins = db.prepare('INSERT OR IGNORE INTO telemetry (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults) VALUES (?,?,?,?,?,?,?,?,?)');
+    const ins = db.prepare('INSERT OR IGNORE INTO telemetry (unit_id,ts,odometer,soc,lat,lng,speed,charging,faults,events) VALUES (?,?,?,?,?,?,?,?,?,?)');
     let newest = null, maxKm = u.odometer;
     db.exec('BEGIN');
     try {
@@ -49,11 +50,12 @@ export function publicApi({ db }) {
         const odo = x.odometer == null ? null : Number.isInteger(x.odometer) && x.odometer >= 0 && x.odometer < 5e6 ? x.odometer : undefined;
         let lat = num(x.lat, -90, 90), lng = num(x.lng, -180, 180); const soc = num(x.soc, 0, 100), sp = num(x.speed, 0, 300);
         if ([odo, soc, lat, lng, sp].includes(undefined)) return bad1('valor fuera de rango');
+        if (x.events != null && (!Array.isArray(x.events) || x.events.length > 20 || x.events.some((e) => !DRIVING_EVENTS.includes(e)))) return bad1(`events inválido (${DRIVING_EVENTS.join(', ')})`);
         if ((lat == null) !== (lng == null)) return bad1('lat y lng van juntos');
         if (x.faults != null && (!Array.isArray(x.faults) || x.faults.length > 20 || x.faults.some((f) => typeof f !== 'string' || f.length > 30))) return bad1('faults inválido');
         if (!locOk && lat != null) { lat = null; lng = null; out.locationDropped++; }
         const ts = new Date(t).toISOString();
-        const r1 = ins.run(u.id, ts, odo, soc, lat, lng, sp, x.charging == null ? null : x.charging ? 1 : 0, x.faults?.length ? JSON.stringify(x.faults) : null);
+        const r1 = ins.run(u.id, ts, odo, soc, lat, lng, sp, x.charging == null ? null : x.charging ? 1 : 0, x.faults?.length ? JSON.stringify(x.faults) : null, x.events?.length ? JSON.stringify(x.events) : null);
         if (!r1.changes) { out.duplicates++; return; }
         out.accepted++; if (odo != null) maxKm = Math.max(maxKm, odo);
         if (!newest || ts > newest.ts) newest = { ts, odo, soc, lat, lng, sp, ch: x.charging == null ? null : x.charging ? 1 : 0, faults: x.faults?.length ? JSON.stringify(x.faults) : null };
@@ -77,6 +79,8 @@ export function publicApi({ db }) {
     if (!['confirmada', 'enviada', 'cancelada'].includes(b.status)) throw bad('Estado inválido: el proveedor solo informa confirmada, enviada o cancelada (la recepción la registra el Centro de servicio)');
     if (['recibida', 'cancelada'].includes(o.status)) throw bad(`El pedido ya está ${o.status}`, 409);
     if (b.unitCost != null && (!Number.isInteger(b.unitCost) || b.unitCost < 0)) throw bad('Costo inválido');
+    if (b.eta != null && !/^\d{4}-\d{2}-\d{2}$/.test(String(b.eta))) throw bad('eta inválida (AAAA-MM-DD)');
+    if (b.eta) db.prepare('UPDATE part_orders SET eta=? WHERE id=?').run(b.eta, o.id);
     db.prepare("UPDATE part_orders SET status=?, external_ref=COALESCE(?,external_ref), unit_cost=COALESCE(?,unit_cost), updated_at=datetime('now') WHERE id=?").run(b.status, b.externalRef ? String(b.externalRef).slice(0, 80) : null, b.unitCost ?? null, o.id);
     logEvent(db, { provider: 'marketplace', direction: 'in', kind: 'estado_pedido', ref: String(o.id), detail: b.status }); res.json({ ok: true });
   }));
@@ -152,7 +156,7 @@ export function integrationAdminRoutes({ db, cfg, marketplace }) {
     const qty = req.body?.qty == null ? o.qty : Number(req.body.qty);
     if (!Number.isInteger(qty) || qty < 1 || qty > o.qty) throw bad('Cantidad recibida inválida (1 a la pedida)');
     db.exec('BEGIN');
-    try { moveStock(db, o.part_id, o.center_id, qty, 'entrada', req.user.email, { ref: `pedido:${o.id}`, note: `Recepción pedido ${o.id}` });
+    try { if (o.delivery_mode !== 'domicilio') moveStock(db, o.part_id, o.center_id, qty, 'entrada', req.user.email, { ref: `pedido:${o.id}`, note: `Recepción pedido ${o.id}` }); // la entrega a domicilio no pasa por el stock del centro
       db.prepare("UPDATE part_orders SET status='recibida', received_at=datetime('now'), updated_at=datetime('now') WHERE id=?").run(o.id); db.exec('COMMIT'); }
     catch (e) { db.exec('ROLLBACK'); throw e; }
     audit(req, 'recibir_pedido', 'part_order', o.id, `×${qty}`); res.json({ ok: true });

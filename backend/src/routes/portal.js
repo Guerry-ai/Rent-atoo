@@ -9,6 +9,7 @@ import { portalKbRoutes } from './kb.js';
 import { logEvent, mapWompiStatus } from '../integrations.js';
 import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
 import { buildContractPdf } from '../contract-pdf.js';
+import { drivingScore, kmPerDay, predictServices, hasConsent } from '../predictive.js';
 
 // Programación anual de mantenimiento a partir del plan y la fecha de inicio del contrato.
 export function maintenanceSchedule(db, contract) {
@@ -81,6 +82,19 @@ export function portalRoutes(ctx) {
   }));
 
   // Historial de pagos del conductor (todos los intentos, con su estado) y verificación directa con Wompi de un pago pendiente.
+  // Conducción y mantenimiento predictivo (requiere la autorización firmada): indicador, recomendaciones, próximos servicios y repuestos en camino.
+  r.get('/driving', wrap((req, res) => {
+    const c = req.contract, u = db.prepare('SELECT id, odometer, vin FROM units WHERE id=?').get(c.unit_id);
+    if (!hasConsent(db, c.id)) return res.json({ authorized: false });
+    const orders = db.prepare("SELECT o.id, p.name part, o.qty, o.status, o.delivery_mode deliveryMode, o.delivery_address address, o.needed_by neededBy, o.eta FROM part_orders o JOIN parts p ON p.id=o.part_id WHERE o.unit_id=? AND o.status IN ('solicitada','confirmada','enviada') ORDER BY o.id DESC").all(u.id);
+    res.json({ authorized: true, driving: drivingScore(db, u.id), ...kmPerDay(db, u), nextServices: predictServices(db, c, u), partsOnTheWay: orders });
+  }));
+  r.post('/parts-orders/:id/received', wrap((req, res) => {
+    const o = db.prepare('SELECT * FROM part_orders WHERE id=? AND unit_id=?').get(Number(req.params.id), req.contract.unit_id);
+    if (!o || o.delivery_mode !== 'domicilio') throw bad('Pedido no encontrado', 404);
+    if (['recibida', 'cancelada'].includes(o.status)) throw bad(`El pedido ya está ${o.status}`, 409);
+    db.prepare("UPDATE part_orders SET status='recibida', received_at=datetime('now'), updated_at=datetime('now') WHERE id=?").run(o.id); res.json({ ok: true });
+  }));
   r.get('/payments', wrap((req, res) => {
     const rows = db.prepare('SELECT reference,amount,status,method,provider_tx txId,created_at createdAt,updated_at updatedAt FROM payments WHERE contract_id=? ORDER BY id DESC LIMIT 200').all(req.contract.id);
     const ok = rows.filter((x) => x.status === 'aprobado');

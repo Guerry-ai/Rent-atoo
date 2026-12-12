@@ -1,6 +1,6 @@
 import { $, esc, money, api } from './common.js';
 const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
-const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], cont: ['admin', 'contador'], cart: ['admin', 'gerente', 'analista'], conc: ['admin', 'contador', 'gerente'], integ: ['admin', 'gerente'], users: ['admin'], audit: ['admin'] };
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], cont: ['admin', 'contador'], cart: ['admin', 'gerente', 'analista'], conc: ['admin', 'contador', 'gerente'], pred: ['admin', 'gerente', 'analista', 'servicio'], integ: ['admin', 'gerente'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia frente', licencia_reverso: 'Licencia reverso', otro: 'Documento adicional', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
@@ -13,7 +13,7 @@ $('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/aut
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, rep, kb, insp, cont, cart, conc, integ, users, audit })[b.dataset.t]();
+  ({ sol, flota, serv, rep, kb, insp, cont, cart, pred, conc, integ, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -225,6 +225,23 @@ async function cart() {
   });
 }
 
+async function pred() {
+  const mode = $('#pmode')?.value || 'taller_aliado', hz = Number($('#phz')?.value) || 60;
+  const [fl, fc] = await Promise.all([A('/predictive/fleet'), A(`/predictive/forecast?horizon=${hz}&mode=${mode}`)]), T = $('#t-pred'), mgmt = ['admin', 'gerente', 'analista'].includes(window.__role);
+  T.innerHTML = `<div style="padding:0 5vw"><h3>Mantenimiento predictivo y repuestos justo a tiempo</h3>
+  <p class="small">Modelo heurístico y explicable: el vencimiento es lo primero entre la fecha del plan y el kilometraje proyectado con el ritmo de uso real (telemetría), ajustado por el desgaste que implica la forma de conducir. Solo conductores con la autorización firmada. Pedidos al marketplace por VIN.</p>
+  <div class="card"><label>Entrega</label><select id="pmode"><option value="taller_aliado" ${mode === 'taller_aliado' ? 'selected' : ''}>Taller aliado</option><option value="domicilio" ${mode === 'domicilio' ? 'selected' : ''}>Domicilio del conductor</option></select>
+   <label>Horizonte (días)</label><input id="phz" type="number" value="${hz}" min="1" max="180"> ${bt('Actualizar', 'id="pgo"')} ${mgmt ? bt('Simular pedidos automáticos', 'id="pdry"') + ' ' + bt('Crear pedidos automáticos', 'id="pauto"') : ''} <span class="small" id="pm"></span></div>
+  <h4>Flota</h4><table><thead><tr><th>Placa / VIN</th><th>Autorización</th><th>km/día</th>${mgmt ? '<th>Conducción</th>' : ''}<th>Próximo servicio</th></tr></thead><tbody>${fl.map((x) => `<tr><td>${esc(x.plate)}<br><span class="small">${esc(x.vin)}</span></td><td>${pill(x.authorized ? 'sin_hallazgos' : 'pendiente')}</td><td>${x.kmPerDay} <span class="small">(${esc(x.confidence)})</span></td>
+   ${mgmt ? `<td>${x.driving?.score == null ? '—' : `${x.driving.score} · ${esc(x.driving.level)}`}</td>` : ''}<td>${x.nextServices[0] ? `${esc(x.nextServices[0].name)}<br><span class="small">${x.nextServices[0].dueDate} (${x.nextServices[0].dueBy})</span>` : '—'}</td></tr>`).join('')}</tbody></table>
+  <h4>Pronóstico de repuestos (${fc.toOrder} por pedir)</h4><table><thead><tr><th>VIN</th><th>Servicio</th><th>Repuesto</th><th>Stock / en camino</th><th>Faltan</th><th>Pedir antes de</th><th>Destino</th><th></th></tr></thead><tbody>${fc.items.map((x) => `<tr><td class="small">${esc(x.vin)}</td><td>${esc(x.service)}<br><span class="small">${x.dueDate}</span></td><td>${esc(x.part)}<br><span class="small">${esc(x.sku)}</span></td><td>${x.stock} / ${x.inbound}</td><td>${x.shortfall}</td><td>${x.orderBy}</td><td class="small">${esc(x.delivery.center || x.delivery.address)}</td>
+   <td>${x.order ? pill(x.order.status) : x.shortfall > 0 ? bt('Pedir', `data-po='${esc(JSON.stringify({ contractId: x.contractId, partId: x.partId, qty: x.shortfall, mode, centerId: x.delivery.centerId, neededBy: x.dueDate, forecastKey: x.key }))}'`) : ''}</td></tr>`).join('') || '<tr><td colspan="8">Sin servicios próximos con autorización firmada</td></tr>'}</tbody></table></div>`;
+  $('#pgo').onclick = pred;
+  T.querySelectorAll('[data-po]').forEach((b) => b.onclick = async () => { try { await A('/predictive/orders', { method: 'POST', body: JSON.parse(b.dataset.po) }); pred(); } catch (e) { $('#pm').textContent = e.message; } });
+  if ($('#pdry')) { $('#pdry').onclick = async () => { const r = await A('/predictive/auto-orders', { method: 'POST', body: { horizon: hz, mode, marginDays: 7, dryRun: true } }); $('#pm').textContent = `${r.count} pedidos se crearían`; };
+    $('#pauto').onclick = async () => { try { const r = await A('/predictive/auto-orders', { method: 'POST', body: { horizon: hz, mode, marginDays: 7 } }); $('#pm').textContent = `Creados ${r.created.length} · fallidos ${r.failed.length}`; pred(); } catch (e) { $('#pm').textContent = e.message; } }; }
+}
+
 async function conc() {
   const [runs, sm, au] = await Promise.all([A('/reconciliation/runs'), A('/reconciliation/summary'), A('/reconciliation/audit')]), T = $('#t-conc');
   T.innerHTML = `<div style="padding:0 5vw"><h3>Conciliación y auditoría de pagos</h3>
@@ -256,7 +273,7 @@ async function integ() {
 async function boot() {
   try {
     const me = await api('/api/auth/me', { headers: H() });
-    $('#login').hidden = true; $('#main').hidden = false; $('#me').textContent = `${me.name} (${me.role})`;
+    $('#login').hidden = true; $('#main').hidden = false; $('#me').textContent = `${me.name} (${me.role})`; window.__role = me.role;
     const tabs = [...document.querySelectorAll('.tabs button')];
     tabs.forEach((b) => { b.hidden = !TABS[b.dataset.t].includes(me.role); });
     const first = tabs.find((b) => !b.hidden); first.click();

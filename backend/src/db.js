@@ -201,6 +201,9 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
   addCol('contracts', 'purchase_months', 'INTEGER');
   addCol('contracts', 'purchase_exercised_at', 'TEXT');
   addCol('consents', 'envelope_id', 'TEXT');
+  addCol('telemetry', 'events', 'TEXT');
+  for (const [c, d] of [['unit_id', 'INTEGER'], ['vin', 'TEXT'], ['delivery_mode', "TEXT NOT NULL DEFAULT 'centro'"], ['delivery_address', 'TEXT'], ['delivery_contact', 'TEXT'], ['needed_by', 'TEXT'], ['forecast_key', 'TEXT'], ['eta', 'TEXT']]) addCol('part_orders', c, d);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS part_orders_fk ON part_orders(forecast_key) WHERE forecast_key IS NOT NULL');
   addCol('users', 'center_id', 'INTEGER');
   addCol('handover_acts', 'parts', "TEXT NOT NULL DEFAULT '[]'");
   addCol('signatures', 'kind', "TEXT NOT NULL DEFAULT 'autorizaciones'");

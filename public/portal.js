@@ -10,6 +10,7 @@ document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#app > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
   if (b.dataset.t === 'pagos') pagos();
+  if (b.dataset.t === 'cond') cond();
 });
 
 async function cuenta() {
@@ -132,4 +133,16 @@ async function pagos() {
   <table><thead><tr><th>Fecha</th><th>Referencia</th><th>Valor</th><th>Medio</th><th>Estado</th><th></th></tr></thead><tbody>${h.payments.map((p) => `<tr><td>${esc((p.updatedAt || p.createdAt || '').slice(0, 16))}</td><td class="small">${esc(p.reference)}</td><td>${money(p.amount)}</td><td>${esc(p.method || '—')}</td><td><span class="pill ${p.status === 'aprobado' ? 'ok' : p.status === 'pendiente' ? 'warn' : 'bad'}">${esc(p.status)}</span></td>
   <td>${p.status === 'pendiente' ? `<button class="ghost" data-rf="${esc(p.reference)}">Verificar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6">Sin pagos registrados</td></tr>'}</tbody></table><div class="msg" id="pgm"></div></div>`;
   $('#t-pagos').querySelectorAll('[data-rf]').forEach((b) => b.onclick = async () => { try { const r = await P(`/payments/${b.dataset.rf}/refresh`, { method: 'POST' }); $('#pgm').textContent = `Estado: ${r.status}`; pagos(); } catch (e) { $('#pgm').textContent = e.message; } });
+}
+
+async function cond() {
+  const d = await P('/driving'), T = $('#t-cond');
+  if (!d.authorized) { T.innerHTML = '<div class="card"><h3>Mi conducción</h3><p class="small">Disponible cuando firmes la autorización de analítica de conducción y mantenimiento predictivo.</p></div>'; return; }
+  const g = d.driving;
+  T.innerHTML = `<div class="card"><h3>Mi conducción (últimos ${g.days || 30} días)</h3>${g.score == null ? `<p class="small">${esc(g.reason)}</p>` : `<div class="row"><span>Indicador</span><b>${g.score}/100 · ${esc(g.level)}</b></div><div class="row"><span>Km recorridos</span><b>${g.km}</b></div>
+  ${g.tips.map((t) => `<p><b>${esc(t.event.replace('_', ' '))}</b> (${t.per100km} por 100 km)<br><span class="small">${esc(t.tip)}</span></p>`).join('') || '<p class="small">¡Buen manejo! Sin hábitos para corregir.</p>'}`}
+  <p class="small">Indicador de acompañamiento: no usa tu ubicación ni se usa para sancionarte.</p>
+  <h4>Próximos servicios previstos</h4>${d.nextServices.slice(0, 4).map((s) => `<div class="row"><span>${esc(s.name)}</span><b>${s.dueDate} · por ${esc(s.dueBy)}</b></div>`).join('')}
+  <h4>Repuestos en camino</h4>${d.partsOnTheWay.map((o) => `<div class="row"><span>${esc(o.part)} ×${o.qty} · ${esc(o.status)}${o.eta ? ' · llega ' + esc(o.eta) : ''}<br><span class="small">${o.deliveryMode === 'domicilio' ? 'A tu domicilio: ' + esc(o.address) : 'Taller aliado: ' + esc(o.address)}</span></span>${o.deliveryMode === 'domicilio' ? `<button class="ghost" data-rcv="${o.id}">Ya lo recibí</button>` : ''}</div>`).join('') || '<p class="small">Ninguno.</p>'}</div>`;
+  T.querySelectorAll('[data-rcv]').forEach((b) => b.onclick = async () => { await P(`/parts-orders/${b.dataset.rcv}/received`, { method: 'POST' }); cond(); });
 }

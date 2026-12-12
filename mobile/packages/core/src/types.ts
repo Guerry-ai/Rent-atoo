@@ -66,3 +66,8 @@ export interface ManagerDriver {
   payments: { reference: string; amount: number; status: string; method: string | null; createdAt: string }[];
   suggested: { party: CollectionParty; label: string; actions: string[] }[]; actions: CollectionAction[]; telemetry: { ts: string; soc: number | null; odometer: number | null } | null }
 export interface ReconSummary { lastRun: { id: number; created_at: string; summary: Record<string, number> } | null; open: Record<string, number>; integrityOk: boolean; integrityFindings: number }
+
+export interface DrivingScore { score: number | null; level: 'bueno' | 'regular' | 'riesgo' | null; km: number; days?: number; reason?: string; events: Record<string, number>; tips: { event: string; per100km: number; tip: string }[]; wearFactor: number }
+export interface PredictedService { planId: number; name: string; dueDate: string; dueBy: 'fecha' | 'kilometraje'; dueKm: number | null; odometer: number; daysLeft: number; kmPerDay: number; confidence: string }
+export interface PartOnTheWay { id: number; part: string; qty: number; status: string; deliveryMode: 'domicilio' | 'taller_aliado' | 'centro'; address: string | null; neededBy: string | null; eta: string | null }
+export type DrivingInsights = { authorized: false } | { authorized: true; driving: DrivingScore; kmPerDay: number; confidence: string; nextServices: PredictedService[]; partsOnTheWay: PartOnTheWay[] };

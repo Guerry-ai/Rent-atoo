@@ -112,3 +112,12 @@ test('gerencia: cartera vencida por conductor, acciones por parte y seguimiento'
   const s = createServiceApi({ baseUrl, token: () => tok }); tok = (await s.login('taller@ra.co', PW)).token;
   await assert.rejects(m.portfolio(), (e: ApiError) => e.status === 403);
 });
+
+test('conductor: conducción y repuestos requieren la autorización firmada', async () => {
+  const d = createDriverApi({ baseUrl, code: () => code });
+  const r = await d.driving(); assert.equal(r.authorized, false);
+  await assert.rejects(d.confirmPartReceived(999999), (e: ApiError) => e.status === 404);
+  db.prepare("INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name) VALUES (?,'analitica_conduccion','v','x','Ana')").run(appId);
+  const a = await d.driving(); assert.equal(a.authorized, true);
+  if (a.authorized) { assert.equal(a.driving.score, null); assert.ok(a.nextServices.length > 0); assert.deepEqual(a.partsOnTheWay, []); }
+});
