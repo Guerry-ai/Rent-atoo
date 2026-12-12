@@ -103,6 +103,18 @@ export function openDb(file = process.env.DB_FILE || 'data/rent.db') {
     CREATE TABLE IF NOT EXISTS plan_parts (
       plan_id INTEGER NOT NULL REFERENCES maintenance_plan(id), part_id INTEGER NOT NULL REFERENCES parts(id), qty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (plan_id, part_id));
 
+    -- Base de conocimiento (RAG): documentos versionados, fragmentos y índice de texto completo (BM25)
+    CREATE TABLE IF NOT EXISTS kb_docs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, title TEXT NOT NULL, vehicle_id INTEGER REFERENCES vehicles(id),
+      contract_id INTEGER REFERENCES contracts(id), version TEXT NOT NULL DEFAULT '1', audience TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual',
+      source_ref TEXT, sha256 TEXT, file_id INTEGER, active INTEGER NOT NULL DEFAULT 1, chunks INTEGER NOT NULL DEFAULT 0, pages INTEGER,
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')), superseded_at TEXT);
+    CREATE INDEX IF NOT EXISTS kb_docs_active ON kb_docs(active, type);
+    CREATE UNIQUE INDEX IF NOT EXISTS kb_docs_src ON kb_docs(source, source_ref) WHERE source_ref IS NOT NULL AND active=1;
+    CREATE TABLE IF NOT EXISTS kb_chunks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id INTEGER NOT NULL REFERENCES kb_docs(id), idx INTEGER NOT NULL, page INTEGER, heading TEXT, text TEXT NOT NULL);
+    CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(title, heading, text, tokenize='unicode61 remove_diacritics 2');
+
     CREATE TABLE IF NOT EXISTS appointments (
       id INTEGER PRIMARY KEY AUTOINCREMENT, contract_id INTEGER NOT NULL REFERENCES contracts(id),
       center_id INTEGER NOT NULL REFERENCES service_centers(id), scheduled_at TEXT NOT NULL, type TEXT NOT NULL,

@@ -5,6 +5,7 @@ import { statement, creditPayment, today } from '../finance.js';
 import { inspectionView } from './fleet.js';
 import { actView } from '../acts.js';
 import { portalPartsRoutes } from './parts.js';
+import { portalKbRoutes } from './kb.js';
 import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
 import { buildContractPdf } from '../contract-pdf.js';
 
@@ -45,6 +46,7 @@ export function portalRoutes(ctx) {
   }));
 
   r.use(portalPartsRoutes(ctx));
+  r.use(portalKbRoutes(ctx));
 
   // ---- Contrato: descarga para revisión y firma con DocuSign ----
   r.get('/contract', wrap((req, res) => {

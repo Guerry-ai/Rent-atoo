@@ -84,6 +84,19 @@ async function rep() {
   $('#rq').oninput = draw; $('#rc').onchange = draw; draw();
 }
 
+async function ia() {
+  const docs = await P('/assistant/docs');
+  $('#t-ia').innerHTML = `<div style="padding:0 5vw;max-width:760px"><h3>Asistente</h3><p class="small">Responde con base en tu contrato, pólizas, manuales y actas de tu vehículo. Si no encuentra la respuesta te lo dice; para casos contractuales o de garantía confirma con un asesor.</p>
+    <div id="ihist"></div><input id="iq" placeholder="Escribe tu pregunta (ej. ¿cuánto tarda la carga rápida?)" maxlength="500"><button id="ig">Preguntar</button>
+    <details style="margin-top:14px"><summary class="small">Documentos consultados (${docs.length})</summary>${docs.map((d) => `<div class="row"><span>${esc(d.title)}<br><span class="small">${esc(d.typeLabel)}</span></span><b class="small">v${esc(d.version)}</b></div>`).join('') || '<p class="small">Aún no hay documentos cargados.</p>'}</details></div>`;
+  const go = async () => { const q = $('#iq').value.trim(); if (q.length < 3) return; $('#iq').value = '';
+    const box = document.createElement('div'); box.className = 'card'; box.style.marginBottom = '12px'; box.innerHTML = `<b>${esc(q)}</b><div class="small">Buscando…</div>`; $('#ihist').prepend(box);
+    try { const r = await P('/assistant/ask', { method: 'POST', body: { question: q } });
+      box.innerHTML = `<b>${esc(q)}</b>${r.answer ? `<p>${esc(r.answer)}</p>` : ''}${r.message ? `<p class="small">${esc(r.message)}</p>` : ''}${r.sources.length ? `<div class="small">${r.mode === 'ia' ? 'Fuentes' : 'Fragmentos relevantes'}:</div>` : ''}${r.sources.map((x) => `<div class="row"><span><b>[${x.n}] ${esc(x.title)}</b> <span class="small">v${esc(x.version)}${x.page ? ' · pág. ' + x.page : ''}</span><br><span class="small">${esc(x.snippet)}</span></span></div>`).join('')}`;
+    } catch (e) { box.innerHTML = `<b>${esc(q)}</b><p class="err">${esc(e.message)}</p>`; } };
+  $('#ig').onclick = go; $('#iq').onkeydown = (e) => e.key === 'Enter' && go();
+}
+
 async function actas() {
   const a = await P('/acts');
   $('#t-actas').innerHTML = a.map((x) => `<div class="card" style="margin-bottom:12px"><b>${x.number}</b> · ${esc(x.scheduled_at.replace('T', ' '))} · ${esc(x.center)}
@@ -98,7 +111,7 @@ async function insp() {
 }
 
 async function start() {
-  try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); rep(); actas(); insp();
+  try { await cuenta(); $('#gate').style.display = 'none'; $('#app').hidden = false; mant(); rep(); ia(); actas(); insp();
     let cmsg = '';
     if (q.get('contract')) {
       history.replaceState(null, '', location.pathname);

@@ -1,6 +1,6 @@
 import { $, esc, money, api } from './common.js';
 const H = () => ({ authorization: 'Bearer ' + sessionStorage.ra_token });
-const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
+const TABS = { sol: ['admin', 'analista'], flota: ['admin', 'analista'], serv: ['admin', 'servicio'], rep: ['admin', 'servicio', 'analista'], kb: ['admin', 'servicio', 'analista'], insp: ['admin', 'analista', 'servicio', 'inspector'], users: ['admin'], audit: ['admin'] };
 const A = (p, o = {}) => api('/api/admin' + p, { ...o, headers: H() });
 const pill = (s) => `<span class="pill ${/sin_hallazgos|aprobada|completada|realizado/.test(s) ? 'ok' : /con_hallazgos|rechazada|error/.test(s) ? 'bad' : 'warn'}">${esc(s)}</span>`;
 const LABEL = { cedula_frente: 'Cédula frente', cedula_reverso: 'Cédula reverso', selfie_identidad: 'Selfie con cédula', licencia: 'Licencia frente', licencia_reverso: 'Licencia reverso', otro: 'Documento adicional', score_app: 'Score app', selfie_domicilio: 'Selfie domicilio', soporte_vivienda: 'Soporte vivienda', parqueadero_foto: 'Parqueadero', soporte_celular: 'Soporte celular', docusign_firmado: 'Autorizaciones firmadas (DocuSign)', docusign_certificado: 'Certificado DocuSign' };
@@ -13,7 +13,7 @@ $('#out').onclick = async (e) => { e.preventDefault(); try { await api('/api/aut
 document.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
   document.querySelectorAll('#main > section').forEach((s) => s.hidden = s.id !== 't-' + b.dataset.t);
-  ({ sol, flota, serv, rep, insp, users, audit })[b.dataset.t]();
+  ({ sol, flota, serv, rep, kb, insp, users, audit })[b.dataset.t]();
 });
 
 async function sol() {
@@ -122,6 +122,32 @@ async function rep() {
   });
   document.querySelectorAll('[data-mv]').forEach((b) => b.onclick = async () => { const m = await A(`/parts/${b.dataset.mv}/movements`);
     $('#rp').innerHTML = `<div class="card"><h4>Historial</h4><table><thead><tr><th>Fecha</th><th>Centro</th><th>Δ</th><th>Motivo</th><th>Ref.</th><th>Usuario</th><th>Nota</th></tr></thead><tbody>${m.map((x) => `<tr><td>${esc(x.created_at)}</td><td>${esc(x.center)}</td><td>${x.delta}</td><td>${esc(x.reason)}</td><td>${esc(x.ref || '')}</td><td class="small">${esc(x.user_email)}</td><td class="small">${esc(x.note || '')}</td></tr>`).join('')}</tbody></table></div>`; });
+}
+
+async function kb() {
+  const me = await api('/api/auth/me', { headers: H() }), canW = ['admin', 'servicio'].includes(me.role);
+  const [types, docs, veh] = await Promise.all([A('/kb/types'), A('/kb/docs?active=all'), api('/api/vehicles')]);
+  $('#t-kb').innerHTML = `<div class="two"><div class="card"><h3>Documentos indexados (RAG)</h3><p class="small">Fuente de conocimiento del asistente. Cada carga crea una versión nueva y retira la anterior del mismo título/vehículo/contrato.</p>
+   <table><thead><tr><th>Documento</th><th>Tipo</th><th>Alcance</th><th>Versión</th><th>Frag.</th><th></th></tr></thead><tbody>${docs.map((d) => `<tr class="${d.active ? '' : 'small'}"><td>${esc(d.title)}</td><td class="small">${esc(d.typeLabel)}</td>
+    <td class="small">${esc(d.vehicle || 'Todos los modelos')}${d.contract_id ? ` · contrato #${d.contract_id}` : ''}<br>${d.audience === 'servicio' ? 'solo Centro de servicio' : d.audience === 'contrato' ? 'conductor del contrato' : 'conductor y personal'}</td>
+    <td class="small">${esc(d.version)}${d.active ? '' : ' (retirado)'}</td><td>${d.chunks}</td><td>${canW && d.active ? `<button class="ghost" data-kd="${d.id}">Retirar</button>` : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="small">Sin documentos.</td></tr>'}</tbody></table>
+   ${canW ? '<button class="ghost" id="ksync">Indexar actas de mantenimiento existentes</button> ' : ''}<span class="small" id="kmsg"></span></div>
+  <div><div class="card"><h3>Probar el asistente</h3><select id="qv"><option value="">Todos los modelos</option>${veh.map((v) => `<option value="${v.id}">${esc(v.model)}</option>`).join('')}</select><input id="qq" placeholder="Pregunta"><button id="qg">Consultar</button><div id="qa"></div></div>
+  ${canW ? `<div class="card" style="margin-top:14px"><h3>Cargar documento</h3><select id="kt">${types.map((t) => `<option value="${t.id}">${esc(t.label)}${t.legal ? ' (admin)' : ''}</option>`).join('')}</select><input id="kti" placeholder="Título (ej. Manual de taller Nammi 2025)">
+   <select id="kv"><option value="">Todos los modelos</option>${veh.map((v) => `<option value="${v.id}">${esc(v.model)}</option>`).join('')}</select><input id="kc" placeholder="Contrato # (solo actas)"><input id="kn" placeholder="Versión (ej. 2025-1)">
+   <label>Archivo PDF / TXT / Markdown</label><input id="kf" type="file" accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"><label>…o pega el texto</label><textarea id="kx" rows="4"></textarea><br><br><button id="ku">Cargar e indexar</button><div class="msg err" id="ke"></div></div>` : ''}</div></div>`;
+  $('#qg').onclick = async () => { try { const r = await A('/kb/ask', { method: 'POST', body: { question: $('#qq').value, vehicleId: $('#qv').value || undefined } });
+    $('#qa').innerHTML = `<p class="small">Modo: ${r.mode === 'ia' ? 'IA con fuentes' : 'solo recuperación (sin LLM configurado)'}</p>${r.answer ? `<p>${esc(r.answer)}</p>` : ''}${r.message ? `<p class="small">${esc(r.message)}</p>` : ''}${r.sources.map((x) => `<div class="row"><span><b>[${x.n}] ${esc(x.title)}</b> <span class="small">${esc(x.typeLabel)} · v${esc(x.version)}${x.page ? ' · pág. ' + x.page : ''}${x.heading ? ' · ' + esc(x.heading) : ''}</span><br><span class="small">${esc(x.snippet)}</span></span></div>`).join('')}`; }
+    catch (e) { $('#qa').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; } };
+  if (!canW) return;
+  $('#ku').onclick = async () => { try {
+    const fd = new FormData(); fd.append('type', $('#kt').value); fd.append('title', $('#kti').value); fd.append('version', $('#kn').value || '1');
+    if ($('#kv').value) fd.append('vehicleId', $('#kv').value); if ($('#kc').value) fd.append('contractId', $('#kc').value);
+    if ($('#kf').files[0]) fd.append('file', $('#kf').files[0]); else fd.append('text', $('#kx').value);
+    const r = await fetch('/api/admin/kb/docs', { method: 'POST', headers: H(), body: fd }), j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'No se pudo cargar'); kb(); } catch (e) { $('#ke').textContent = e.message; } };
+  document.querySelectorAll('[data-kd]').forEach((b) => b.onclick = async () => { if (!confirm('¿Retirar este documento del asistente?')) return; try { await A(`/kb/docs/${b.dataset.kd}`, { method: 'DELETE' }); kb(); } catch (e) { $('#kmsg').textContent = e.message; } });
+  $('#ksync').onclick = async () => { try { const r = await A('/kb/sync-acts', { method: 'POST' }); $('#kmsg').textContent = `Actas indexadas: ${r.indexed}`; kb(); } catch (e) { $('#kmsg').textContent = e.message; } };
 }
 
 async function insp() {

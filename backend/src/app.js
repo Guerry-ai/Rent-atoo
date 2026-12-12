@@ -14,6 +14,8 @@ import { makeProvider } from './providers.js';
 import { runRetention } from './retention.js';
 import { makeDocusign } from './docusign.js';
 import { partsRoutes } from './routes/parts.js';
+import { kbRoutes } from './routes/kb.js';
+import { makeLlm } from './llm.js';
 import { docusignWebhook } from './signing.js';
 import { buildContractPdf } from './contract-pdf.js';
 
@@ -30,7 +32,8 @@ export function loadConfig(o = {}) {
     baseUrl: e.BASE_URL || `http://localhost:${e.PORT || 3000}`,
     company: { name: e.COMPANY_NAME || '[RAZÓN SOCIAL]', nit: e.COMPANY_NIT || '[NIT]', email: e.COMPANY_EMAIL || '[CORREO HABEAS DATA]',
       repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
-    payments: { simulate: e.PAYMENTS_SIMULATE === '1' }, ...o, wompi,
+    payments: { simulate: e.PAYMENTS_SIMULATE === '1' },
+    llm: { apiKey: e.LLM_API_KEY, model: e.LLM_MODEL || 'claude-sonnet-5-5', baseUrl: e.LLM_BASE_URL, ...o.llm }, ...o, wompi,
     docusign: { integrationKey: e.DOCUSIGN_INTEGRATION_KEY, userId: e.DOCUSIGN_USER_ID, accountId: e.DOCUSIGN_ACCOUNT_ID, hmacKey: e.DOCUSIGN_CONNECT_HMAC_KEY,
       privateKey: e.DOCUSIGN_PRIVATE_KEY ? e.DOCUSIGN_PRIVATE_KEY.replace(/\\n/g, '\n') : undefined,
       authHost: e.DOCUSIGN_AUTH_HOST || 'account-d.docusign.com', authScheme: 'https', baseUrl: e.DOCUSIGN_BASE_URL || 'https://demo.docusign.net/restapi',
@@ -66,7 +69,7 @@ export function createApp(db, opts = {}) {
   };
   app.locals.runRetention = () => runRetention(db, cfg, removeFile);
   const ds = makeDocusign(cfg.docusign);
-  const ctx = { db, cfg, ds, uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
+  const ctx = { db, cfg, ds, llm: makeLlm(cfg.llm), uploader, fileUrl, saveFile, removeFile, provider: makeProvider(opts.providers) };
 
   // Archivos privados: URL firmada de 15 min (el panel/portal la obtiene ya autenticado). Soporta Range para video.
   app.get('/api/files/:id', wrap((req, res) => {
@@ -112,6 +115,7 @@ export function createApp(db, opts = {}) {
   app.use('/api/admin', adminRoutes(ctx));
   app.use('/api/admin', fleetRoutes(ctx));
   app.use('/api/admin', partsRoutes(ctx));
+  app.use('/api/admin', kbRoutes(ctx));
   app.use('/api/admin', userRoutes(ctx));
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));

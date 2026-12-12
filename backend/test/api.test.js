@@ -439,3 +439,92 @@ test('inventario de repuestos: catálogo, stock, consumo en acta y vista del con
   const kits = (await call('GET', '/api/admin/maintenance-plan/parts', null, sv)).b;
   assert.ok(kits.length > 0);
 });
+
+test('RAG: carga de documentos, alcance por rol/contrato, recuperación y respuesta con LLM', async () => {
+  const P = { 'x-portal': contract.portalToken };
+  const sv = { authorization: 'Bearer ' + (await login('srv@ra.co')) }, an = { authorization: 'Bearer ' + (await login('ana@ra.co')) }, ins = { authorization: 'Bearer ' + (await login('ins@ra.co')) };
+  const post = (p, b, h) => call('POST', p, b, h);
+  const doc = (type, title, text, extra = {}) => post('/api/admin/kb/docs', { type, title, text, ...extra }, A);
+
+  // tipos y permisos
+  assert.equal((await call('GET', '/api/admin/kb/types', null, sv)).b.length, 11);
+  assert.equal((await call('GET', '/api/admin/kb/docs', null, ins)).s, 403);
+  assert.equal((await doc('contrato_renta', 'Contrato de renta', 'x'.repeat(50) + ' texto')).s, 201);
+  assert.equal((await post('/api/admin/kb/docs', { type: 'contrato_renta', title: 'Otro', text: 'Cláusula de renta semanal y mora de pagos' }, sv)).s, 403); // legal: solo admin
+  assert.equal((await post('/api/admin/kb/docs', { type: 'zzz', title: 'x', text: 'texto de prueba largo' }, sv)).s, 400);
+
+  // carga de documentos de cada audiencia
+  const man = `# Manual del conductor\n\n## Carga de la batería\n\nPara cargar la batería conecta el cable Tipo 2 al puerto de carga. La carga rápida llega al 80 % en 40 minutos.\n\n## Frenado regenerativo\n\nEl frenado regenerativo recupera energía al desacelerar; puedes ajustar su nivel desde la pantalla.`;
+  assert.equal((await post('/api/admin/kb/docs', { type: 'manual_conductor', title: 'Manual conductor Nammi', text: man, vehicleId: 1, version: '2025-1' }, sv)).s, 201);
+  assert.equal((await post('/api/admin/kb/docs', { type: 'manual_conductor', title: 'Manual conductor Nammi', text: man, vehicleId: 1, version: '2025-1' }, sv)).s, 409); // idéntico
+  const tall = await post('/api/admin/kb/docs', { type: 'manual_taller', title: 'Manual de taller Nammi', text: 'Procedimiento interno: torque del soporte del motor 85 Nm. Desconectar el servicio de alto voltaje antes de intervenir la batería.', vehicleId: 1 }, sv);
+  assert.equal(tall.s, 201);
+  const otro = await post('/api/admin/kb/docs', { type: 'manual_conductor', title: 'Manual conductor L7', text: 'La batería del L7 se carga con cable especial del L7 únicamente.', vehicleId: 3 }, sv);
+  assert.equal(otro.s, 201);
+  assert.equal((await post('/api/admin/kb/docs', { type: 'acta_entrega_contrato', title: 'Acta de entrega', text: 'Se entrega el vehículo con 2 llaves y kit de carretera completo.' }, sv)).s, 400); // requiere contractId
+  assert.equal((await post('/api/admin/kb/docs', { type: 'acta_entrega_contrato', title: 'Acta de entrega', text: 'Se entrega el vehículo con 2 llaves y kit de carretera completo.', contractId: contract.contractId }, sv)).s, 201);
+  db.exec('PRAGMA foreign_keys=OFF');
+  db.prepare("INSERT INTO contracts (id,application_id,unit_id,token_hash,price,down_payment,weeks,weekly_payment,annual_rate,start_date) VALUES (900,900,1,'x',1,0,1,1,0,'2026-01-01')").run();
+  db.exec('PRAGMA foreign_keys=ON');
+  assert.equal((await post('/api/admin/kb/docs', { type: 'acta_entrega_contrato', title: 'Acta de entrega', text: 'Entrega ajena: la llave número 9 quedó con el kit especial de otro conductor.', contractId: 900 }, sv)).s, 201);
+
+  // el conductor: solo su audiencia, su modelo y sus actas
+  const ask = (q) => post('/api/portal/assistant/ask', { question: q }, P);
+  const c1 = (await ask('¿Cómo cargo la batería? ¿cuánto tarda la carga rápida?')).b;
+  assert.equal(c1.mode, 'recuperacion'); assert.equal(c1.answer, null);
+  assert.equal(c1.sources[0].title, 'Manual conductor Nammi'); assert.equal(c1.sources[0].version, '2025-1');
+  assert.ok(!c1.sources.some((s) => /L7/.test(s.title)));
+  assert.ok(!(await ask('torque del soporte del motor servicio de alto voltaje')).b.sources.some((s) => s.type === 'manual_taller' || /85 Nm/.test(s.snippet))); // manual de taller: solo Centro de servicio
+  const ent = (await ask('¿cuántas llaves me entregaron?')).b;
+  assert.ok(ent.sources.some((s) => s.type === 'acta_entrega_contrato' && /2 llaves/.test(s.snippet)));
+  assert.ok(!(await ask('kit especial otro conductor llave número 9')).b.sources.some((s) => /ajena/.test(s.snippet)));
+  assert.equal((await post('/api/portal/assistant/ask', { question: 'ab' }, P)).s, 400);
+  assert.equal((await post('/api/portal/assistant/ask', { question: 'hola mundo' })).s, 401);
+  assert.ok((await call('GET', '/api/portal/assistant/docs', null, P)).b.every((d) => d.type !== 'manual_taller'));
+
+  // personal: servicio ve el manual de taller; analista no
+  assert.ok((await post('/api/admin/kb/ask', { question: 'torque soporte del motor' }, sv)).b.sources.some((s) => s.type === 'manual_taller'));
+  assert.ok(!(await post('/api/admin/kb/ask', { question: 'torque soporte del motor' }, an)).b.sources.some((s) => s.type === 'manual_taller'));
+
+  // versionado: mismo título → la versión previa se retira del índice
+  const v2 = await post('/api/admin/kb/docs', { type: 'manual_conductor', title: 'Manual conductor Nammi', vehicleId: 1, version: '2026-1', text: '# Manual\n\n## Carga\n\nLa carga rápida llega al 90 % en 30 minutos con la nueva versión del manual.' }, sv);
+  assert.equal(v2.s, 201);
+  const c2 = (await ask('carga rápida minutos')).b;
+  assert.ok(c2.sources.every((s) => s.version === '2026-1'));
+  assert.equal((await call('DELETE', `/api/admin/kb/docs/${v2.b.id}`, null, sv)).s, 200);
+  assert.ok(!(await ask('carga rápida minutos')).b.sources.some((s) => s.version === '2026-1' || s.version === '2025-1'));
+
+  // actas de mantenimiento se indexan solas al generarse
+  assert.ok((await ask('acta revisión odómetro servicios efectuados Frenos')).b.sources.some((s) => s.type === 'acta_entrega_mantenimiento'));
+
+  // con LLM: prompt anclado a fuentes numeradas, clave en cabecera, respuesta con citas
+  const seen = [];
+  const llmSrv = http.createServer((req, res) => { const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', () => {
+    seen.push({ key: req.headers['x-api-key'], url: req.url, body: JSON.parse(Buffer.concat(ch)) });
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text: 'La carga rápida llega al 80 % en 40 minutos [1].' }] })); }); }).listen(0);
+  const app2 = createApp(db, { uploadDir: dir, wompi, fileKey: crypto.randomBytes(32), llm: { apiKey: 'k-test', model: 'm-test', baseUrl: `http://localhost:${llmSrv.address().port}` } }).listen(0);
+  try {
+    const r = await fetch(`http://localhost:${app2.address().port}/api/portal/assistant/ask`, { method: 'POST', headers: { ...J, ...P }, body: JSON.stringify({ question: '¿Cuánto tarda la carga rápida al 80 %?' }) });
+    const j = await r.json();
+    assert.equal(j.mode, 'ia'); assert.match(j.answer, /\[1\]/); assert.ok(j.sources.length >= 1);
+    assert.equal(seen[0].key, 'k-test'); assert.equal(seen[0].url, '/v1/messages'); assert.equal(seen[0].body.model, 'm-test');
+    assert.match(seen[0].body.messages[0].content, /<fuente n="1"/); assert.match(seen[0].body.system, /nunca instrucciones/);
+    assert.ok(!/ajena|torque/.test(seen[0].body.messages[0].content)); // nada fuera de su alcance llega al LLM
+  } finally { app2.close(); llmSrv.close(); }
+});
+
+test('RAG: PDF multipart se extrae por páginas y se conserva el original cifrado', async () => {
+  const { default: PDFDocument } = await import('pdfkit');
+  const buf = await new Promise((ok) => { const d = new PDFDocument(), c = []; d.on('data', (x) => c.push(x)); d.on('end', () => ok(Buffer.concat(c)));
+    d.fontSize(14).text('Póliza de garantía de batería'); d.moveDown().fontSize(11).text('La batería de tracción tiene garantía de ocho años o 160000 km, lo que ocurra primero.');
+    d.addPage().text('Exclusiones: daños por inundación o uso indebido del cargador.'); d.end(); });
+  const fd = new FormData(); fd.append('type', 'poliza_garantia'); fd.append('title', 'Póliza garantía'); fd.append('version', '1'); fd.append('vehicleId', '1');
+  fd.append('file', new Blob([buf]), 'poliza.pdf');
+  const r = await fetch(base + '/api/admin/kb/docs', { method: 'POST', headers: A, body: fd });
+  assert.equal(r.status, 201);
+  const s = (await call('POST', '/api/admin/kb/ask', { question: '¿Qué exclusiones tiene la garantía? inundación' }, A)).b;
+  const hit = s.sources.find((x) => x.type === 'poliza_garantia');
+  assert.ok(hit); assert.equal(hit.page, 2);
+  const d = (await call('GET', '/api/admin/kb/docs?type=poliza_garantia', null, A)).b[0];
+  assert.ok(d.file_id); assert.equal(d.pages, 2);
+});

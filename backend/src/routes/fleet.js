@@ -3,6 +3,7 @@ import { bad, wrap } from '../lib.js';
 import { allow, auditor } from './auth.js';
 import { SLOTS } from '../slots.js';
 import { actView } from '../acts.js';
+import { indexAct } from '../kb.js';
 import { scopeCenter, moveStock, warrantyFor } from './parts.js';
 
 export function inspectionView(db, id, fileUrl) {
@@ -125,6 +126,7 @@ export function fleetRoutes({ db, cfg, uploader, fileUrl, saveFile, removeFile }
       db.prepare("UPDATE appointments SET status='completada' WHERE id=?").run(p.id);
       if (out != null) db.prepare('UPDATE units SET odometer=MAX(odometer,?) WHERE id=?').run(out, p.unit_id);
       db.exec('COMMIT');
+      try { indexAct(db, actView(db, id)); } catch { /* el índice no debe impedir el acta */ }
       audit(req, 'crear_acta', 'act', id, `cita ${p.id}${used.length ? `, ${used.length} repuestos` : ''}`);
       res.status(201).json({ id });
     } catch (e) { db.exec('ROLLBACK'); if (/UNIQUE constraint failed: handover_acts/.test(e.message)) throw bad('La cita ya tiene acta', 409); throw e; }
