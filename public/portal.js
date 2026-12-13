@@ -153,7 +153,10 @@ async function plan() {
   T.innerHTML = `<div class="card"><h3>Pago automático</h3>${e && e.status === 'activo' ? `<p>Activo con tarjeta <b>${esc(e.card || '')}</b>. Cobramos solo lo vencido, hasta ${money(e.maxAmount)} por cobro.</p><button class="ghost" id="apc">Cancelar pago automático</button>`
     : e && e.status === 'suspendido' ? `<p class="small">Suspendido por cobros fallidos (${esc(e.lastError || '')}). Vuelve a inscribirte con otro medio de pago.</p>` : ''}
   ${!e || e.status !== 'activo' ? (ap.available ? `<p class="small">${esc(ap.terms.text.replace('{tope}', '…'))}</p><label>Tope por cobro (COP)<input id="apmax" type="number" min="${ap.terms.minMax}" value="${Math.max(ap.terms.minMax, 1500000)}"></label>
-    <label>Token de tarjeta (Wompi)<input id="aptok" placeholder="tok_…"></label><label>Token de aceptación (Wompi)<input id="apacc" placeholder="acceptance_token"></label>
+    ${ap.wompi ? `<label>Número de tarjeta<input id="apn" inputmode="numeric" autocomplete="cc-number"></label><label>Titular<input id="aph" autocomplete="cc-name"></label>
+    <label>Vence (MM / AA)<input id="ape" placeholder="MM/AA" autocomplete="cc-exp"></label><label>CVC<input id="apc2" inputmode="numeric" autocomplete="cc-csc"></label>
+    <p class="small">Los datos de la tarjeta se envían directamente a Wompi; Rent-atoo solo guarda el medio de pago tokenizado. ${ap.wompi.acceptance ? `<a href="${esc(ap.wompi.acceptance.permalink || '#')}" target="_blank" rel="noopener">Términos de Wompi</a>` : ''}</p>`
+      : `<label>Token de tarjeta<input id="aptok" placeholder="tok_…"></label><label>Token de aceptación<input id="apacc" placeholder="acceptance_token"></label>`}
     <label><input type="checkbox" id="apok"> Acepto la autorización de débito automático</label><button id="apgo">Activar pago automático</button>` : '<p class="small">Aún no disponible: la pasarela de pagos no está configurada.</p>') : ''}<p class="small" id="apm"></p></div>
   <div class="card"><h3>Avisos</h3><label><input type="checkbox" id="pw" ${pf.whatsapp ? 'checked' : ''} ${pf.whatsappAvailable ? '' : 'disabled'}> Recibir avisos por WhatsApp (cuotas, citas, repuestos, pagos)</label>
     <label><input type="checkbox" id="pp" ${pf.push ? 'checked' : ''}> Notificaciones en la app</label><p class="small">${pf.whatsappAvailable ? 'Puedes retirar tu autorización en cualquier momento.' : 'WhatsApp aún no está habilitado por la empresa.'}</p></div>
@@ -168,7 +171,19 @@ async function plan() {
     ${pt.rewards.map((r) => `<div class="row"><span>${esc(r.name)} · ${r.points} pts</span>${pt.balance >= r.points ? `<button class="ghost" data-rw="${r.id}">Canjear</button>` : ''}</div>`).join('')}
     ${pt.history.slice(0, 8).map((h) => `<div class="row small"><span>${esc(h.reason)}</span><b>${h.points > 0 ? '+' : ''}${h.points}</b></div>`).join('')}</div>`;
   const msg = (id, t) => { $(id).textContent = t; };
-  if ($('#apgo')) $('#apgo').onclick = async () => { try { await P('/autopay', { method: 'POST', body: { cardToken: $('#aptok').value.trim(), acceptanceToken: $('#apacc').value.trim(), maxAmount: Number($('#apmax').value), accept: $('#apok').checked } }); plan(); } catch (x) { msg('#apm', x.message); } };
+  if ($('#apgo')) $('#apgo').onclick = async () => {
+    try {
+      let cardToken, acceptanceToken;
+      if (ap.wompi) {
+        if (!ap.wompi.acceptance) throw new Error('No se pudo obtener los términos de Wompi; intenta más tarde');
+        const [mm, yy] = $('#ape').value.split('/').map((x) => x.trim()), r = await fetch(`${ap.wompi.apiUrl}/tokens/cards`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ap.wompi.publicKey}` },
+          body: JSON.stringify({ number: $('#apn').value.replace(/\s/g, ''), cvc: $('#apc2').value, exp_month: mm, exp_year: yy?.slice(-2), card_holder: $('#aph').value }) });
+        const j = await r.json().catch(() => ({})); if (!r.ok || !j.data?.id) throw new Error('Wompi no aceptó la tarjeta: revisa los datos');
+        cardToken = j.data.id; acceptanceToken = ap.wompi.acceptance.token;
+      } else { cardToken = $('#aptok').value.trim(); acceptanceToken = $('#apacc').value.trim(); }
+      await P('/autopay', { method: 'POST', body: { cardToken, acceptanceToken, maxAmount: Number($('#apmax').value), accept: $('#apok').checked } }); plan();
+    } catch (x) { msg('#apm', x.message); }
+  };
   if ($('#apc')) $('#apc').onclick = async () => { await P('/autopay', { method: 'DELETE' }); plan(); };
   $('#pw').onchange = async () => { await P('/notifications/prefs', { method: 'PUT', body: { whatsapp: $('#pw').checked } }); };
   $('#pp').onchange = async () => { await P('/notifications/prefs', { method: 'PUT', body: { push: $('#pp').checked } }); };

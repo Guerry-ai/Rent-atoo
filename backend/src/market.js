@@ -1,5 +1,5 @@
 // Marketplace abierto a terceros (talleres, flotas): registro con aprobación, catálogo por VIN con número OEM y pedidos que se reenvían al marketplace.
-// El pago del comprador tercero (pasarela/facturación) está PENDIENTE de integrar: los pedidos quedan con payment_status='pendiente_integracion'.
+// Pago del tercero: Wompi (checkout con referencia MK…, conciliado por webhook) cuando hay precio del marketplace; la facturación electrónica sigue pendiente. Sin precio/cobro en línea, los pedidos quedan con payment_status='pendiente_integracion'.
 import crypto from 'node:crypto';
 import { bad, sha256, safeEq } from './lib.js';
 import { decodeVin, normVin } from './oem.js';
@@ -38,19 +38,47 @@ export function catalogForVin(db, raw) {
   }).filter((p) => p.oem);
   return { vin: dec.vin, decoded: dec, vehicle, parts: parts.map(({ partId, ...x }) => x) };
 }
-export async function placeMarketOrder({ db, marketplace }, buyer, b) {
+const checkoutUrl = (cfg, reference, amount) => {
+  const w = cfg.wompi, cents = amount * 100, sig = crypto.createHash('sha256').update(`${reference}${cents}${cfg.currency}${w.integritySecret}`).digest('hex');
+  return `${w.checkoutUrl}?${new URLSearchParams({ 'public-key': w.publicKey, currency: cfg.currency, 'amount-in-cents': String(cents), reference, 'signature:integrity': sig, 'redirect-url': `${cfg.baseUrl}/` })}`;
+};
+// Envía el pedido al marketplace (inmediato si no hay cobro en línea; tras el pago aprobado si lo hay)
+export async function forwardMarketOrder({ db, marketplace }, id) {
+  const o = db.prepare('SELECT o.*, b.name buyer FROM market_orders o JOIN market_buyers b ON b.id=o.buyer_id WHERE o.id=?').get(id);
+  if (!o || !marketplace || o.external_ref) return;
+  const part = o.part_id ? db.prepare('SELECT sku FROM parts WHERE id=?').get(o.part_id) : null, ship = JSON.parse(o.ship_to);
+  try {
+    const sent = await marketplace.order({ externalRef: `B${id}`, vin: o.vin, items: [{ oem: o.oem, sku: part?.sku, qty: o.qty }], shipTo: { mode: 'tercero', ...ship, buyer: o.buyer } });
+    db.prepare('UPDATE market_orders SET external_ref=?, status=? WHERE id=?').run(sent.orderId ? String(sent.orderId).slice(0, 80) : null, ['confirmada', 'enviada'].includes(sent.status) ? sent.status : 'solicitada', id);
+  } catch { db.prepare("UPDATE market_orders SET status='error' WHERE id=?").run(id); }
+}
+// Pago del comprador tercero: el precio sale del marketplace; el cobro es por Wompi con referencia propia (MK…); el webhook lo concilia.
+export async function placeMarketOrder(ctx, buyer, b) {
+  const { db, marketplace, cfg } = ctx;
   const cat = catalogForVin(db, b?.vin); if (!cat.vehicle) throw bad('VIN no reconocido por el catálogo', 404);
   const oem = String(b.oem ?? '').trim().toUpperCase(), part = cat.parts.find((p) => p.oem.toUpperCase() === oem || p.alternates.map((a) => a.toUpperCase()).includes(oem));
   if (!part) throw bad('El número OEM no corresponde a este VIN', 422);
   const qty = Number(b.qty); if (!Number.isInteger(qty) || qty < 1 || qty > 100) throw bad('Cantidad inválida (1–100)');
   const s = b.shipTo ?? {}, ship = { address: String(s.address ?? '').trim(), city: String(s.city ?? '').trim(), contact: String(s.contact ?? '').trim(), phone: String(s.phone ?? '').trim() };
   if (ship.address.length < 6 || ship.city.length < 2 || ship.contact.length < 3 || !/^\d{7,12}$/.test(ship.phone.replace(/\D/g, ''))) throw bad('Dirección de entrega incompleta (address, city, contact, phone)');
-  const id = Number(db.prepare('INSERT INTO market_orders (buyer_id,vin,vehicle_id,oem,part_id,qty,ship_to) VALUES (?,?,?,?,?,?,?)').run(buyer.id, cat.vin, cat.vehicle.id, part.oem, db.prepare('SELECT id FROM parts WHERE sku=?').get(part.sku)?.id ?? null, qty, JSON.stringify(ship)).lastInsertRowid);
-  if (marketplace) {
-    try {
-      const sent = await marketplace.order({ externalRef: `B${id}`, vin: cat.vin, items: [{ oem: part.oem, alternates: part.alternates, sku: part.sku, qty }], shipTo: { mode: 'tercero', ...ship, buyer: buyer.name } });
-      db.prepare('UPDATE market_orders SET external_ref=?, status=? WHERE id=?').run(sent.orderId ? String(sent.orderId).slice(0, 80) : null, ['confirmada', 'enviada'].includes(sent.status) ? sent.status : 'solicitada', id);
-    } catch (e) { db.prepare("UPDATE market_orders SET status='error' WHERE id=?").run(id); }
+  let total = null;
+  if (marketplace && cfg.wompi.enabled) {
+    const offers = await marketplace.search(part.oem).catch(() => []), best = offers.filter((x) => Number.isInteger(x.price) && x.price > 0).sort((a, c) => a.price - c.price)[0];
+    if (best) total = best.price * qty;
   }
-  return { id, ...db.prepare('SELECT vin, oem, qty, status, external_ref externalRef, payment_status paymentStatus FROM market_orders WHERE id=?').get(id) };
+  const id = Number(db.prepare('INSERT INTO market_orders (buyer_id,vin,vehicle_id,oem,part_id,qty,ship_to,total) VALUES (?,?,?,?,?,?,?,?)').run(buyer.id, cat.vin, cat.vehicle.id, part.oem, db.prepare('SELECT id FROM parts WHERE sku=?').get(part.sku)?.id ?? null, qty, JSON.stringify(ship), total).lastInsertRowid);
+  let url = null;
+  if (total) {
+    const ref = `MK${id}-${crypto.randomBytes(3).toString('hex')}`.toUpperCase();
+    db.prepare("UPDATE market_orders SET payment_ref=?, status='pendiente_pago', payment_status='pendiente' WHERE id=?").run(ref, id); url = checkoutUrl(cfg, ref, total);
+  } else await forwardMarketOrder(ctx, id);
+  return { id, ...db.prepare('SELECT vin, oem, qty, total, status, external_ref externalRef, payment_status paymentStatus, payment_ref paymentRef FROM market_orders WHERE id=?').get(id), checkoutUrl: url };
+}
+// Aplica una transacción de Wompi a un pedido de tercero (llamado desde el webhook cuando la referencia empieza por MK)
+export async function applyMarketPayment(ctx, tx) {
+  const { db, cfg } = ctx, o = db.prepare('SELECT * FROM market_orders WHERE payment_ref=?').get(String(tx.reference)); if (!o) return null;
+  if (tx.amount_in_cents !== o.total * 100 || tx.currency !== cfg.currency) { db.prepare("UPDATE market_orders SET payment_status='error_monto' WHERE id=? AND payment_status<>'pagado'").run(o.id); return { mismatch: true }; }
+  if (tx.status === 'APPROVED') { db.prepare("UPDATE market_orders SET payment_status='pagado', status='solicitada' WHERE id=?").run(o.id); await forwardMarketOrder(ctx, o.id); }
+  else if (['DECLINED', 'VOIDED', 'ERROR'].includes(tx.status)) db.prepare("UPDATE market_orders SET payment_status='rechazado' WHERE id=? AND payment_status<>'pagado'").run(o.id);
+  return { mismatch: false };
 }

@@ -112,7 +112,7 @@ Todo se prueba en `backend/test/growth.test.js` contra servidores simulados que 
 Variables nuevas: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_API_URL`, `PUSH_ENABLED=1`, `PUSH_API_URL`, `AUTO_APPROVE=1`, `UNIT_COST_RATIO`, `MAINT_RESERVE_PER_KM`, `SECURITY_ZONE_KM`, `BACKUP_DIR`, `BACKUP_KEEP`, `METRICS_TOKEN`, `LOG_REQUESTS`.
 
 ### Pendientes de esta etapa (dependen de terceros, datos o revisión legal)
-- **Wompi recurrente:** la forma exacta de `payment_sources` y de las transacciones con `payment_source_id` se implementó según el contrato conocido y **debe verificarse en el ambiente sandbox**; la tokenización de la tarjeta debe hacerse con el widget/SDK de Wompi (la app móvil hoy dirige a la web). Revisar con jurídico el mandato de débito automático.
+- **Wompi recurrente:** el portal tokeniza la tarjeta directo en Wompi (token de aceptación + `tokens/cards`) y luego inscribe; falta verificarlo en el sandbox real. Ver `PENDIENTES.md` para la lista completa de lo que depende de ti.
 - **WhatsApp:** crear y aprobar en Meta las plantillas `ra_cuota_proxima`, `ra_cita_24h`, `ra_repuesto_en_camino`, `ra_pago_aprobado`, `ra_mora`, `ra_riesgo_alto` (un parámetro de cuerpo) y configurar el número. Push: registrar tokens desde las apps (`POST /api/portal/push-token`).
 - **Modelo de mora:** necesita historial real para calibrarse (hoy usa el prior); revisar sesgos y el uso permitido con el abogado antes de basar decisiones en él.
 - **Biometría/liveness:** proveedor que implemente `POST /biometric`; sin él la identidad sigue revisándose a mano.

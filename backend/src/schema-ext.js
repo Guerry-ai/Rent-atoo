@@ -78,4 +78,7 @@ export function extendSchema(db) {
   addCol('applications', 'auto_reasons', 'TEXT');
   addCol('applications', 'auto_decided_at', 'TEXT');
   addCol('units', 'residual_note', 'TEXT');
+  addCol('market_orders', 'total', 'INTEGER');
+  addCol('market_orders', 'payment_ref', 'TEXT');
+  addCol('market_orders', 'ship_json', 'TEXT');
 }

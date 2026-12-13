@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { money } from '@rentatoo/core';
 import { Async, Button, Card, ErrorText, H, Pill, Row, Screen, T, useAsync } from '@rentatoo/ui';
 import { Switch } from 'react-native';
+import { registerPush } from '../../src/push';
 import { useSession } from '../../src/session';
 
 /** Mi plan: pago automático, avisos, ingresos y Club ATOO (puntos). */
@@ -23,7 +24,7 @@ export default function Plan() {
         <Card>
           <H>Avisos</H>
           <Row left={<T>WhatsApp (cuotas, citas, repuestos, pagos)</T>} right={<Switch value={pf.whatsapp} disabled={!pf.whatsappAvailable} onValueChange={(v) => run(() => api.setNotificationPrefs({ whatsapp: v }))} />} />
-          <Row left={<T>Notificaciones en la app</T>} right={<Switch value={pf.push} onValueChange={(v) => run(() => api.setNotificationPrefs({ push: v }))} />} />
+          <Row left={<T>Notificaciones en la app</T>} right={<Switch value={pf.push} onValueChange={(v) => run(async () => { await api.setNotificationPrefs({ push: v }); if (v) { const r = await registerPush(api); if (r !== 'ok') throw new Error(r === 'denegado' ? 'Permiso de notificaciones denegado en el teléfono' : 'Notificaciones aún no disponibles en esta versión de la app'); } })} />} />
         </Card>
         <Card>
           <H>Mis ingresos</H>

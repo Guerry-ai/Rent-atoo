@@ -130,7 +130,9 @@ export function growthAdminRoutes(ctx) {
 // ---------------- Portal del conductor ----------------
 export function growthPortalRoutes(ctx) {
   const { db, cfg } = ctx, r = Router();
-  r.get('/autopay', wrap((req, res) => res.json({ available: !!ctx.wompi || cfg.payments.simulate, enrollment: autopayView(db, req.contract.id), terms: { version: AUTOPAY_VERSION, text: autopayText(cfg, '{tope}'), minMax: Math.max(50000, req.contract.weekly_payment) } })));
+  r.get('/autopay', wrap(async (req, res) => res.json({ available: !!ctx.wompi || cfg.payments.simulate,
+    // Datos públicos para tokenizar la tarjeta DIRECTO en Wompi desde el navegador/app (el número de tarjeta nunca pasa por este servidor)
+    wompi: ctx.wompi ? { publicKey: cfg.wompi.publicKey, apiUrl: cfg.wompi.apiUrl, acceptance: await ctx.wompi.acceptance() } : null, enrollment: autopayView(db, req.contract.id), terms: { version: AUTOPAY_VERSION, text: autopayText(cfg, '{tope}'), minMax: Math.max(50000, req.contract.weekly_payment) } })));
   r.post('/autopay', wrap(async (req, res) => res.status(201).json(await enroll(ctx, req.contract, { ...req.body, ip: req.ip, simulate: cfg.payments.simulate && !ctx.wompi }))));
   r.delete('/autopay', wrap((req, res) => res.json(cancelAutopay(db, req.contract.id) ?? { status: 'sin_autopago' })));
 

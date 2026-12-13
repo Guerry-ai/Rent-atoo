@@ -27,6 +27,8 @@ const srv = http.createServer((req, res) => { const ch = []; req.on('data', (c) 
   if (u.pathname === '/v1/transactions') return send({ data: [] });
   if (u.pathname === '/wa/PH1/messages') { if (mock.waFail) return send({ error: 'x' }, 500); mock.wa.push({ auth: req.headers.authorization, body }); return send({ messages: [{ id: 'wamid.' + mock.wa.length }] }); }
   if (u.pathname === '/chk/biometric') { mock.bio.push(body); return send({ match: mock.bioMode, liveness: mock.bioMode, score: 0.97, reportRef: 'BIO-1' }); }
+  if (u.pathname === '/mkt/parts/search') return send(u.searchParams.get('q') === 'DF-PAD-002' ? [{ sku: 'MKT-PAD-2', oem: 'DF-PAD-002', price: 210000, currency: 'COP', leadDays: 3 }] : []);
+  if (u.pathname === '/v1/merchants/pub') return send({ data: { presigned_acceptance: { acceptance_token: 'acc-xyz', permalink: 'https://wompi.co/terminos' } } });
   if (u.pathname === '/mkt/orders') { mock.mkt.push(body); return send({ orderId: 'EXT-' + body.externalRef, status: 'confirmada' }); }
   send({ error: 'nf' }, 404);
 }); }).listen(0);
@@ -313,4 +315,21 @@ test('cobro digital: la autorización firmada habilita WhatsApp y correo para co
   const n0 = mock.wa.length; const out = await dispatch(ctx, new Date('2026-03-04T15:00:00Z')); assert.ok(out.sent >= 2);
   assert.ok(mock.wa.length > n0); assert.equal(email.at(-1).to, `c${seq}@x.co`); assert.match(email.at(-1).text, /vencido/);
   assert.equal((await call('GET', '/api/legal')).b.consents.some((x) => x.id === 'cobranza_digital'), true);
+});
+
+test('Wompi: token de aceptación para tokenizar tarjeta y pago de pedidos de terceros por checkout + webhook', async () => {
+  const c = mk(); const a = await call('GET', '/api/portal/autopay', null, c.P);
+  assert.equal(a.b.wompi.acceptance.token, 'acc-xyz'); assert.equal(a.b.wompi.publicKey, 'pub'); assert.equal(a.b.wompi.privateKey, undefined); assert.ok(!JSON.stringify(a.b).includes('prv_test'));
+  const pid = Number(db.prepare("INSERT INTO parts (sku,name,category,system,unit_cost) VALUES ('MKT-PAD-2','Pastillas traseras','mantenimiento','frenos',100000)").run().lastInsertRowid);
+  db.prepare('INSERT INTO part_vehicles (part_id,vehicle_id) VALUES (?,1)').run(pid); db.prepare("INSERT INTO part_oem (part_id,vehicle_id,oem,year_from,verified) VALUES (?,1,'DF-PAD-002',2026,1)").run(pid);
+  const reg = (await call('POST', '/api/v1/market/register', { name: 'Flota Pagos', nit: '900777888-1', email: 'f@x.co' })).b; await call('PATCH', `/api/admin/market/buyers/${reg.id}`, { status: 'aprobado' }, G);
+  const B = { authorization: 'Bearer ' + reg.token }, ship = { address: 'Calle 100 # 15-20', city: 'Bogotá', contact: 'Pedro', phone: '3001234567' }, n0 = mock.mkt.length;
+  const o = await call('POST', '/api/v1/market/orders', { vin: '9BWZZZ377TT123456', oem: 'DF-PAD-002', qty: 2, shipTo: ship }, B);
+  assert.equal(o.s, 201); assert.equal(o.b.total, 420000); assert.equal(o.b.status, 'pendiente_pago'); assert.match(o.b.checkoutUrl, /amount-in-cents=42000000/); assert.equal(mock.mkt.length, n0); // aún no se envía al proveedor
+  const ev = (status, cents) => { const tx = { id: 't1', status, amount_in_cents: cents, reference: o.b.paymentRef, currency: 'COP' }, ts = 1700000000; return { event: 'transaction.updated', data: { transaction: tx }, timestamp: ts, signature: { properties: ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'], checksum: crypto.createHash('sha256').update(`t1${status}${cents}${ts}ev`).digest('hex') } }; };
+  assert.equal((await call('POST', '/api/webhooks/wompi', ev('APPROVED', 100))).b.mismatch, true); assert.equal(mock.mkt.length, n0);
+  assert.equal((await call('POST', '/api/webhooks/wompi', ev('APPROVED', 42000000))).s, 200);
+  const row = db.prepare('SELECT status, payment_status ps, external_ref FROM market_orders WHERE id=?').get(o.b.id); assert.equal(row.ps, 'pagado'); assert.equal(row.status, 'confirmada'); assert.ok(row.external_ref);
+  assert.equal(mock.mkt.length, n0 + 1); assert.equal(mock.mkt.at(-1).items[0].oem, 'DF-PAD-002');
+  await call('POST', '/api/webhooks/wompi', ev('APPROVED', 42000000)); assert.equal(mock.mkt.length, n0 + 1); // idempotente: no reenvía
 });

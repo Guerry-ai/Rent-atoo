@@ -9,6 +9,7 @@ import { portalKbRoutes } from './kb.js';
 import { logEvent, mapWompiStatus } from '../integrations.js';
 import { startContractSigning, finalizeContractSigning, contractData } from '../signing.js';
 import { buildContractPdf } from '../contract-pdf.js';
+import { applyMarketPayment } from '../market.js';
 import { growthPortalRoutes } from './growth.js';
 import { drivingScore, kmPerDay, predictServices, hasConsent } from '../predictive.js';
 
@@ -171,9 +172,10 @@ export function portalRoutes(ctx) {
   return r;
 }
 
-export function webhookRoute({ db, cfg }) {
+export function webhookRoute(ctx) {
+  const { db, cfg } = ctx;
   const r = Router();
-  r.post('/wompi', wrap((req, res) => {
+  r.post('/wompi', wrap(async (req, res) => {
     if (!cfg.wompi.eventsSecret) throw bad('Webhook no configurado', 503);
     const ev = req.body || {}, sig = ev.signature;
     if (!sig || !Array.isArray(sig.properties) || !sig.checksum || ev.timestamp == null) throw bad('Evento inválido', 400);
@@ -182,6 +184,7 @@ export function webhookRoute({ db, cfg }) {
     if (!safeEq(crypto.createHash('sha256').update(concat).digest('hex'), String(sig.checksum).toLowerCase())) { logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook', status: 'rechazado', detail: 'firma inválida' }); throw bad('Firma inválida', 401); }
     const tx = ev.data?.transaction;
     if (ev.event !== 'transaction.updated' || !tx) return res.json({ ok: true, ignored: true });
+    if (String(tx.reference).startsWith('MK')) { const o = await applyMarketPayment(ctx, tx); logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook_mercado', status: o && !o.mismatch ? 'ok' : 'error', ref: String(tx.reference), detail: tx.status }); return res.json({ ok: true, ...(o?.mismatch ? { mismatch: true } : {}) }); }
     const p = db.prepare('SELECT * FROM payments WHERE reference=?').get(String(tx.reference));
     if (!p) { logEvent(db, { provider: 'wompi', direction: 'in', kind: 'webhook', status: 'ignorado', ref: String(tx.reference), detail: 'referencia desconocida' }); return res.json({ ok: true, ignored: true }); }
     const out = applyTransaction(db, cfg, p, tx);

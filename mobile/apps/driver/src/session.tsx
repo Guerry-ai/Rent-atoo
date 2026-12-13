@@ -1,3 +1,4 @@
+import { registerPush } from './push';
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import { createDriverApi, parsePortalCode, type DriverApi } from '@rentatoo/core';
@@ -22,6 +23,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { SecureStore.getItemAsync(KEY).then((c) => { ref.current = c; setCode(c); setReady(true); }); }, []);
   const signOut = useCallback(async () => { ref.current = null; setCode(null); await SecureStore.deleteItemAsync(KEY); }, []);
   const api = useMemo(() => createDriverApi({ baseUrl: API_URL, code: () => ref.current, onUnauthorized: () => { void signOut(); } }), [signOut]);
+  useEffect(() => { if (code) void registerPush(api); }, [code, api]);
   const signIn = useCallback(async (input: string) => {
     const c = extractCode(input);
     if (!c) throw new Error('Código de acceso inválido. Cópialo tal como lo entregó Rent-atoo.');

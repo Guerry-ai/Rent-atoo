@@ -55,6 +55,12 @@ export function makeWompiClient(cfg, db) {
       return list.filter((t) => t.reference === reference);
     },
     // Recaudo recurrente (contrato basado en la API de Wompi: fuentes de pago y transacciones con payment_source_id; verificar contra el ambiente real).
+    // Token de aceptación de términos del comercio (se muestra al conductor antes de tokenizar la tarjeta)
+    async acceptance() {
+      const res = await fetch(`${w.apiUrl}/merchants/${encodeURIComponent(w.publicKey)}`, { signal: AbortSignal.timeout(10000) }).catch(() => null);
+      if (!res?.ok) { logEvent(db, { provider: 'wompi', direction: 'out', kind: 'token_aceptacion', status: 'error', detail: res ? `HTTP ${res.status}` : 'sin conexión' }); return null; }
+      const a = (await res.json()).data?.presigned_acceptance; return a?.acceptance_token ? { token: a.acceptance_token, permalink: a.permalink ?? null } : null;
+    },
     async createSource({ cardToken, acceptanceToken, email }) {
       const j = await post('/payment_sources', { type: 'CARD', token: cardToken, customer_email: email, acceptance_token: acceptanceToken }, 'crear_fuente_pago');
       if (!j.data?.id) throw Object.assign(new Error('Wompi no devolvió la fuente de pago'), { status: 502 });
