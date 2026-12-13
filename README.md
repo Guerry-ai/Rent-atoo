@@ -107,6 +107,8 @@ Todo se prueba en `backend/test/growth.test.js` contra servidores simulados que 
 | **Subastas de unidades recuperadas** | `auction.js` | Lotes solo de unidades sin contrato vigente (no altera la opción de compra fija), pujas de compradores aprobados con incremento mínimo, cierre con reserva. |
 | **Base de producción** | `ops.js`, `server.js`, `Dockerfile`, `.github/workflows/ci.yml` | `/healthz`, `/readyz`, `/metrics` (Prometheus; en producción exige `METRICS_TOKEN`), `X-Request-Id` y registro JSON de errores 5xx (`LOG_REQUESTS=1` para todo), jobs persistidos con bloqueo en BD, respaldo SQLite consistente (`VACUUM INTO`, `BACKUP_DIR`, `BACKUP_KEEP`), validación de configuración al arrancar y cierre ordenado. |
 
+**Cobro digital autorizado:** la solicitud exige confirmar que el celular tiene WhatsApp (`personal.whatsapp`) junto al correo y el celular; la autorización `cobranza_digital` (firmada con DocuSign) y la cláusula DUODÉCIMA del contrato habilitan el cobro de cánones vencidos por WhatsApp y correo sin opt-in adicional, siempre dentro de las ventanas legales. Correo: `EMAIL_API_URL`/`EMAIL_API_KEY`/`EMAIL_FROM` (`POST {url} {from,to,subject,text}`); sin configurar, queda en cola para envío manual. Texto y cláusula son borradores: revisar con abogado.
+
 Variables nuevas: `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`, `WHATSAPP_API_URL`, `PUSH_ENABLED=1`, `PUSH_API_URL`, `AUTO_APPROVE=1`, `UNIT_COST_RATIO`, `MAINT_RESERVE_PER_KM`, `SECURITY_ZONE_KM`, `BACKUP_DIR`, `BACKUP_KEEP`, `METRICS_TOKEN`, `LOG_REQUESTS`.
 
 ### Pendientes de esta etapa (dependen de terceros, datos o revisión legal)

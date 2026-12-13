@@ -91,7 +91,7 @@ test('catálogo', async () => {
 
 let appId, tok, contract;
 const H = () => ({ 'x-app-token': tok });
-const personal = { fullName: 'Ana María Pérez', docType: 'CC', docNumber: '1020304050', birthDate: '1990-05-01', email: 'ana@mail.co', phone: '3001234567',
+const personal = { fullName: 'Ana María Pérez', docType: 'CC', docNumber: '1020304050', birthDate: '1990-05-01', email: 'ana@mail.co', phone: '3001234567', whatsapp: true,
   city: 'Bogotá', licenseNumber: '12345', licenseCategory: 'B1', licenseExpiry: '2030-01-01' };
 
 test('onboarding completo: validaciones, archivos y envío', async () => {
@@ -162,7 +162,7 @@ test('onboarding completo: validaciones, archivos y envío', async () => {
 test('revisión admin: verificaciones bloquean la aprobación', async () => {
   assert.equal((await call('GET', '/api/admin/applications')).s, 401);
   const d = (await call('GET', `/api/admin/applications/${appId}`, null, A)).b;
-  assert.equal(d.consents.length, 9); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
+  assert.equal(d.consents.length, 10); assert.equal(d.checks.length, 11); assert.ok(d.consents.every((c) => c.envelope_id === 'env-1'));
   assert.deepEqual(d.files.filter((f) => f.kind.startsWith('docusign_')).map((f) => f.kind).sort(), ['docusign_certificado', 'docusign_firmado']);
   assert.equal(d.signature.status, 'completado');
   assert.ok(d.files.every((f) => f.url.startsWith('/api/files/')));
@@ -368,7 +368,7 @@ test('webhook DocuSign: HMAC obligatorio y cierra la solicitud al completarse', 
   dsState.status = 'completed';
   assert.equal((await hook(good)).status, 200);
   assert.equal(db.prepare('SELECT status FROM applications WHERE id=?').get(mk.id).status, 'enviada');
-  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 9);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM consents WHERE application_id=?').get(mk.id).c, 10);
 });
 
 test('inventario de repuestos: catálogo, stock, consumo en acta y vista del conductor', async () => {

@@ -46,6 +46,15 @@ export function makeWhatsapp(cfg, db) {
     const j = await res.json().catch(() => ({})); logEvent(db, { provider: 'whatsapp', direction: 'out', kind, ref: j.messages?.[0]?.id }); return { id: j.messages?.[0]?.id ?? null };
   };
 }
+export function makeEmail(cfg, db) {
+  const e = cfg.email; if (!e?.url || !e.apiKey) return null;
+  return async ({ to, subject, text }) => {
+    const res = await fetch(e.url, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${e.apiKey}` }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ from: e.from, to, subject, text }) }).catch(() => null);
+    if (!res?.ok) { logEvent(db, { provider: 'email', direction: 'out', kind: 'envio', status: 'error', detail: res ? `HTTP ${res.status}` : 'sin conexión' }); throw new Error('correo no enviado'); }
+    logEvent(db, { provider: 'email', direction: 'out', kind: 'envio' }); return { id: null };
+  };
+}
+export const hasCollectionConsent = (db, contractId) => !!db.prepare("SELECT 1 FROM consents co JOIN contracts c ON c.application_id=co.application_id WHERE c.id=? AND co.consent_id='cobranza_digital'").get(contractId);
 export function makePush(cfg, db) {
   const p = cfg.push; if (!p?.enabled) return null;
   return async ({ tokens, title, text }) => {
@@ -75,7 +84,9 @@ export function setPrefs(db, contractId, { whatsapp, push }) {
 const fmt = (n) => '$' + Number(n).toLocaleString('es-CO');
 export function enqueue(db, contractId, kind, category, body, dedupe) {
   const prefs = getPrefs(db, contractId), channels = [];
-  if (prefs.whatsapp) channels.push('whatsapp');
+  // Cobranza: el consentimiento firmado en la solicitud autoriza WhatsApp y correo sin necesidad de opt-in adicional
+  if (category === 'cobranza' && hasCollectionConsent(db, contractId)) channels.push('whatsapp', 'email');
+  else if (prefs.whatsapp) channels.push('whatsapp');
   if (prefs.push && prefs.tokens) channels.push('push');
   let n = 0;
   for (const ch of channels) n += db.prepare('INSERT OR IGNORE INTO notifications (contract_id,channel,kind,category,body,dedupe_key) VALUES (?,?,?,?,?,?)').run(contractId, ch, kind, category, body, `${dedupe}:${ch}`).changes;
@@ -113,13 +124,15 @@ export async function dispatch(ctx, now = new Date(), limit = 200) {
   const wa = ctx.whatsapp, push = ctx.push, nowStr = now.toISOString().replace('T', ' ').slice(0, 19), weekAgo = new Date(now.getTime() - 7 * 864e5).toISOString().replace('T', ' ').slice(0, 19);
   for (const n of db.prepare("SELECT * FROM notifications WHERE status='cola' ORDER BY id LIMIT ?").all(limit)) {
     const prefs = getPrefs(db, n.contract_id), mark = (s, e = null, ext = null) => db.prepare("UPDATE notifications SET status=?, error=?, external_id=?, sent_at=CASE WHEN ?='enviada' THEN ? END WHERE id=?").run(s, e, ext, s, nowStr, n.id);
-    if ((n.channel === 'whatsapp' && !prefs.whatsapp) || (n.channel === 'push' && !prefs.push)) { mark('omitida', 'sin consentimiento'); out.skipped++; continue; }
+    const byConsent = n.category === 'cobranza' && ['whatsapp', 'email'].includes(n.channel) && hasCollectionConsent(db, n.contract_id);
+    if (!byConsent && ((n.channel === 'whatsapp' && !prefs.whatsapp) || (n.channel === 'push' && !prefs.push) || n.channel === 'email')) { mark('omitida', 'sin consentimiento'); out.skipped++; continue; }
     if (!contactAllowed(n.category, now)) { out.deferred++; continue; }
     if (n.category === 'cobranza' && db.prepare("SELECT 1 FROM notifications WHERE contract_id=? AND channel=? AND category='cobranza' AND status='enviada' AND sent_at > ?").get(n.contract_id, n.channel, weekAgo)) { out.deferred++; continue; }
-    const adapter = n.channel === 'whatsapp' ? wa : push; if (!adapter) { out.unconfigured++; continue; }
+    const adapter = n.channel === 'whatsapp' ? wa : n.channel === 'email' ? ctx.email : push; if (!adapter) { out.unconfigured++; continue; }
     try {
       let r;
       if (n.channel === 'whatsapp') { const ph = toE164(db.prepare('SELECT a.phone FROM contracts c JOIN applications a ON a.id=c.application_id WHERE c.id=?').get(n.contract_id)?.phone); if (!ph) { mark('error', 'teléfono inválido'); out.errors++; continue; } r = await adapter({ to: ph, kind: n.kind, text: n.body }); }
+      else if (n.channel === 'email') { const em = db.prepare('SELECT a.email FROM contracts c JOIN applications a ON a.id=c.application_id WHERE c.id=?').get(n.contract_id)?.email; if (!em) { mark('error', 'correo inválido'); out.errors++; continue; } r = await adapter({ to: em, subject: 'Rent-atoo: información de tu contrato', text: n.body }); }
       else r = await adapter({ tokens: db.prepare('SELECT token FROM push_tokens WHERE contract_id=?').all(n.contract_id).map((x) => x.token), title: 'Rent-atoo', text: n.body });
       mark('enviada', null, r.id); out.sent++;
     } catch (e) { mark('error', e.message.slice(0, 200)); out.errors++; }

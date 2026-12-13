@@ -36,6 +36,7 @@ const STEPS = [
       input('fullName', 'Nombre completo', d.fullName) + select('docType', 'Tipo de documento', { CC: 'Cédula de ciudadanía', CE: 'Cédula de extranjería', PPT: 'PPT' }, d.docType) +
       input('docNumber', 'Número de documento', d.docNumber, { attrs: 'inputmode="numeric"' }) + input('birthDate', 'Fecha de nacimiento', d.birthDate, { type: 'date' }) +
       input('email', 'Correo electrónico', d.email, { type: 'email' }) + input('phone', 'Celular (a tu nombre)', d.phone, { attrs: 'inputmode="tel" placeholder="3001234567"' }) +
+      `<div class="chk"><input type="checkbox" name="whatsapp" ${d.whatsapp ? 'checked' : ''}><span>Este celular tiene WhatsApp activo y este correo es el que reviso: por ahí recibiré avisos y cobros de cuotas vencidas (lo autorizo en la firma)</span></div>` +
       input('city', 'Ciudad de residencia', d.city) + input('licenseNumber', 'N.º licencia de conducción', d.licenseNumber) +
       select('licenseCategory', 'Categoría', { B1: 'B1', B2: 'B2', B3: 'B3', C1: 'C1', C2: 'C2', C3: 'C3' }, d.licenseCategory) + input('licenseExpiry', 'Vencimiento de la licencia', d.licenseExpiry, { type: 'date' }) +
       upload('licencia', 'Licencia de conducción · frente', 'Foto legible, sin reflejos', { capture: 'environment', guide: 'card' }) + upload('licencia_reverso', 'Licencia de conducción · reverso', 'Se ven categorías y restricciones', { capture: 'environment', guide: 'card' }),

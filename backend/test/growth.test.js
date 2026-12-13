@@ -304,3 +304,13 @@ test('riesgo de mora: entrenamiento logístico con AUC, puntaje explicable y acc
   // con pocos datos se conserva el prior experto
   const empty = openDb(':memory:'); assert.equal(trainMoraModel(empty, today).calibrated, false);
 });
+
+test('cobro digital: la autorización firmada habilita WhatsApp y correo para cobranza sin opt-in adicional', async () => {
+  const c = mk({ startDaysAgo: 10 }), email = []; const ctx = { db, whatsapp: (await import('../src/notify.js')).makeWhatsapp(app.locals.cfg, db), email: async (m) => { email.push(m); return { id: null }; } };
+  generate(db); assert.equal(db.prepare("SELECT COUNT(*) n FROM notifications WHERE contract_id=? AND kind='mora'").get(c.cid).n, 0); // sin autorización no se cobra por estos canales
+  db.prepare("INSERT INTO consents (application_id,consent_id,text_version,text_sha256,signature_name) VALUES (?,'cobranza_digital','v','x','C')").run(c.aid);
+  generate(db); const rows = db.prepare("SELECT channel FROM notifications WHERE contract_id=? AND kind='mora'").all(c.cid).map((x) => x.channel).sort(); assert.deepEqual(rows, ['email', 'whatsapp']);
+  const n0 = mock.wa.length; const out = await dispatch(ctx, new Date('2026-03-04T15:00:00Z')); assert.ok(out.sent >= 2);
+  assert.ok(mock.wa.length > n0); assert.equal(email.at(-1).to, `c${seq}@x.co`); assert.match(email.at(-1).text, /vencido/);
+  assert.equal((await call('GET', '/api/legal')).b.consents.some((x) => x.id === 'cobranza_digital'), true);
+});

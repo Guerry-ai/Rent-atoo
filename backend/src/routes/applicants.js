@@ -42,7 +42,8 @@ export function validators(cfg) {
       const phone = digits(b.phone);
       if (!MOBILE.test(phone)) throw bad('Celular inválido (10 dígitos, inicia en 3)');
       const email = str(b.email, 'Email', { max: 120, re: /^[^@\s]+@[^@\s]+\.[^@\s]+$/ });
-      return { fullName: str(b.fullName, 'Nombre', { min: 5, max: 120 }),
+      if (!(b.whatsapp === true || b.whatsapp === 'true')) throw bad('Confirma que tu celular tiene WhatsApp activo (se usa para avisos y cobro)');
+      return { whatsapp: true, fullName: str(b.fullName, 'Nombre', { min: 5, max: 120 }),
         docType: ['CC', 'CE', 'PPT'].includes(b.docType) ? b.docType : (() => { throw bad('Tipo de documento inválido'); })(),
         docNumber: str(b.docNumber, 'Documento', { re: /^\d{5,12}$/ }), birthDate, email, phone,
         city: str(b.city, 'Ciudad', { max: 80 }), licenseNumber: str(b.licenseNumber, 'Licencia', { max: 30 }),

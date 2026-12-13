@@ -25,7 +25,7 @@ import { publicApi, integrationAdminRoutes } from './routes/integrations.js';
 import { makeWompiClient, makeChecksProvider, makeMarketplace } from './integrations.js';
 import { makeLlm } from './llm.js';
 import { makeMetrics, opsRoutes, backupDb, validateConfig } from './ops.js';
-import { makeWhatsapp, makePush, generate as genNotif, dispatch as dispatchNotif } from './notify.js';
+import { makeWhatsapp, makeEmail, makePush, generate as genNotif, dispatch as dispatchNotif } from './notify.js';
 import { makeBiometric } from './decision.js';
 import { runAutopay } from './autopay.js';
 import { scoreAll, sohAlerts } from './risk.js';
@@ -51,6 +51,7 @@ export function loadConfig(o = {}) {
       repName: e.COMPANY_REP_NAME, address: e.COMPANY_ADDRESS, signerEmail: e.COMPANY_SIGNER_EMAIL },
     payments: { simulate: e.PAYMENTS_SIMULATE === '1' },
     whatsapp: { token: e.WHATSAPP_TOKEN, phoneId: e.WHATSAPP_PHONE_ID, apiUrl: e.WHATSAPP_API_URL || 'https://graph.facebook.com/v20.0', ...o.whatsapp },
+    email: { url: e.EMAIL_API_URL, apiKey: e.EMAIL_API_KEY, from: e.EMAIL_FROM, ...o.email },
     push: { enabled: e.PUSH_ENABLED === '1', apiUrl: e.PUSH_API_URL || 'https://exp.host/--/api/v2/push/send', ...o.push },
     decision: { autoApprove: e.AUTO_APPROVE === '1', ...o.decision },
     economics: { unitCostRatio: Number(e.UNIT_COST_RATIO) || 0.85, maintReservePerKm: Number(e.MAINT_RESERVE_PER_KM) || 0, residual: {}, ...o.economics },
@@ -137,7 +138,7 @@ export function createApp(db, opts = {}) {
       terms: { price: v.price, weeklyRent: v.weekly_rent, weeks: v.rent_weeks, discountPct: v.discount_pct, ea: v.purchase_ea } }), `modelo-contrato-${v.slug}.pdf`);
   }));
   ctx.sendPdf = sendPdf;
-  ctx.whatsapp = makeWhatsapp(cfg, db); ctx.push = makePush(cfg, db); ctx.biometric = makeBiometric(cfg, db, fileUrl); ctx.metrics = metrics;
+  ctx.whatsapp = makeWhatsapp(cfg, db); ctx.push = makePush(cfg, db); ctx.email = makeEmail(cfg, db); ctx.biometric = makeBiometric(cfg, db, fileUrl); ctx.metrics = metrics;
   // Jobs periódicos (los ejecuta server.js con bloqueo; también se pueden lanzar a mano desde el panel)
   ctx.jobs = {
     contabilidad: () => app.locals.runAccounting(), retencion: () => app.locals.runRetention(),
